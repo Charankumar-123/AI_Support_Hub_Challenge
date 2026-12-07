@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package com.supportplatform.grpc.provisioning;
+
+option java_multiple_files = true;
+option java_package = "com.supportplatform.grpc.provisioning";
+
+service TenantSchemaProvisioningService {
+  // Provisions an isolated tenant_<key> schema and seeds default records in downstream service DB
+  rpc ProvisionTenantSchema (ProvisionTenantSchemaRequest) returns (ProvisionTenantSchemaResponse);
+
+  // Compensating Saga Rollback: drops the uncommitted tenant_<key> schema if a subsequent saga step fails
+  rpc RollbackTenantSchema (RollbackTenantSchemaRequest) returns (RollbackTenantSchemaResponse);
+}
+
+message ProvisionTenantSchemaRequest {
+  string organization_id = 1;
+  string tenant_key = 2;
+  string tenant_schema = 3;
+  string organization_name = 4;
+  string industry_type = 5;
+  string default_timezone = 6;
+  string default_language = 7;
+  string trace_id = 8;
+}
+
+message ProvisionTenantSchemaResponse {
+  bool success = 1;
+  string tenant_schema = 2;
+  string service_name = 3;
+  int32 applied_migrations = 4;
+  int32 seeded_records = 5;
+  string message = 6;
+  string provisioned_at_utc = 7;
+}
+
+message RollbackTenantSchemaRequest {
+  string organization_id = 1;
+  string tenant_key = 2;
+  string tenant_schema = 3;
+  string reason = 4;
+  string trace_id = 5;
+}
+
+message RollbackTenantSchemaResponse {
+  bool rolled_back = 1;
+  string tenant_schema = 2;
+  string service_name = 3;
+  string message = 4;
+}

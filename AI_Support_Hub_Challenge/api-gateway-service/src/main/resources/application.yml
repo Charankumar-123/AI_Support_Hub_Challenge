@@ -1,0 +1,73 @@
+server:
+  port: ${GATEWAY_PORT:8080}
+
+spring:
+  application:
+    name: api-gateway-service
+  cloud:
+    gateway:
+      httpclient:
+        websocket:
+          max-frame-payload-length: 4194304
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
+      routes:
+        - id: platform-ai-llm-routes
+          uri: lb://ai-rag-policy-service
+          predicates:
+            - Path=/api/v1/platform/ai/**
+        - id: platform-voice-speech-routes
+          uri: lb://voice-streaming-service
+          predicates:
+            - Path=/api/v1/platform/voice/**
+        - id: core-platform-routes
+          uri: lb://core-platform-service
+          predicates:
+            - Path=/api/v1/public/**, /api/v1/auth/**, /api/v1/workspace/**, /api/v1/platform/**, /api/v1/tenants/**, /api/v1/billing/**
+        - id: ai-rag-policy-routes
+          uri: lb://ai-rag-policy-service
+          predicates:
+            - Path=/api/v1/ai/**, /api/v1/tools/**, /api/v1/knowledge/**
+        - id: integration-tunnel-routes
+          uri: lb://integration-tunnel-service
+          predicates:
+            - Path=/api/v1/integrations/**, /api/v1/webhooks/inbound/**
+        - id: voice-streaming-http-routes
+          uri: lb://voice-streaming-service
+          predicates:
+            - Path=/api/v1/voice/**
+        - id: voice-streaming-ws-routes
+          uri: lb:ws://voice-streaming-service
+          predicates:
+            - Path=/ws/voice/**
+
+platform:
+  security:
+    jwt:
+      secret: ${JWT_SIGNING_SECRET:ai-support-hub-enterprise-zero-trust-signing-key-2026-secret-256bit}
+    gateway-shared-secret: ${GATEWAY_SHARED_SECRET:edesk-internal-gateway-zero-trust-token-2026}
+
+eureka:
+  instance:
+    hostname: localhost
+    ip-address: 127.0.0.1
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 12
+  client:
+    enabled: ${EUREKA_ENABLED:true}
+    registry-fetch-interval-seconds: 3
+    service-url:
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+
+logging:
+  pattern:
+    console: "[%d{yyyy-MM-dd'T'HH:mm:ss'Z',UTC}] [GATEWAY] [%X{traceId:-SYSTEM}] [%X{spanId:-ROOT}] [GATEWAY] [api-gateway-service] [%level] [%logger{36}] - %msg%n"

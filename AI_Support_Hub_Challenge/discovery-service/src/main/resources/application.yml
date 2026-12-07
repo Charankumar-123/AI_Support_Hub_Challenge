@@ -1,0 +1,28 @@
+server:
+  port: ${DISCOVERY_PORT:8761}
+
+spring:
+  application:
+    name: discovery-service
+
+eureka:
+  instance:
+    hostname: localhost
+  client:
+    register-with-eureka: false
+    fetch-registry: false
+    service-url:
+      defaultZone: http://${eureka.instance.hostname}:${server.port}/eureka/
+  server:
+    enable-self-preservation: false
+    eviction-interval-timer-in-ms: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  pattern:
+    console: "[%d{yyyy-MM-dd'T'HH:mm:ss'Z',UTC}] [PLATFORM] [%X{traceId:-SYSTEM}] [%X{spanId:-ROOT}] [SYSTEM] [discovery-service] [%level] [%logger{36}] - %msg%n"

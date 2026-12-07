@@ -1,0 +1,70 @@
+server:
+  port: ${CORE_SERVICE_PORT:8081}
+
+spring:
+  application:
+    name: core-platform-service
+  datasource:
+    url: ${CORE_DB_URL:jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/core_platform_db}
+    username: ${POSTGRES_USER:postgres}
+    password: ${POSTGRES_PASSWORD:root}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        default_batch_fetch_size: 30
+    open-in-view: false
+
+platform:
+  security:
+    jwt:
+      secret: ${JWT_SIGNING_SECRET:ai-support-hub-enterprise-zero-trust-signing-key-2026-secret-256bit}
+      access-token-minutes: 15
+      refresh-token-days: 7
+    cookie:
+      secure: ${COOKIE_SECURE:false}
+      same-site: ${COOKIE_SAME_SITE:Lax}
+    enforce-gateway-ingress: ${ENFORCE_GATEWAY_INGRESS:true}
+    gateway-shared-secret: ${GATEWAY_SHARED_SECRET:edesk-internal-gateway-zero-trust-token-2026}
+    otp-sandbox-preview-enabled: ${OTP_SANDBOX_PREVIEW_ENABLED:false}
+  razorpay:
+    key-id: ${RAZORPAY_KEY_ID:}
+    key-secret: ${RAZORPAY_KEY_SECRET:}
+    webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+  interservice:
+    ai-http-base-url: ${AI_HTTP_BASE_URL:http://localhost:8082}
+    ai-grpc:
+      fallback-host: ${AI_GRPC_HOST:localhost}
+      fallback-port: ${AI_GRPC_PORT:9082}
+    integration-grpc:
+      fallback-host: ${INTEGRATION_GRPC_HOST:localhost}
+      fallback-port: ${INTEGRATION_GRPC_PORT:9083}
+    grpc-timeout-ms: 5000
+  provisioning:
+    self-healing-interval-ms: 15000
+
+eureka:
+  instance:
+    hostname: localhost
+    ip-address: 127.0.0.1
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 12
+  client:
+    enabled: ${EUREKA_ENABLED:true}
+    registry-fetch-interval-seconds: 3
+    service-url:
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  pattern:
+    console: "[%d{yyyy-MM-dd'T'HH:mm:ss'Z',UTC}] [%X{tenantId:-PUBLIC}] [%X{traceId:-SYSTEM}] [%X{spanId:-ROOT}] [%X{userId:-ANONYMOUS}] [core-platform-service] [%level] [%logger{36}] - %msg%n"

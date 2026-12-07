@@ -1,0 +1,69 @@
+server:
+  port: ${VOICE_SERVICE_PORT:8084}
+
+spring:
+  application:
+    name: voice-streaming-service
+
+platform:
+  security:
+    gateway-shared-secret: ${GATEWAY_SHARED_SECRET:edesk-internal-gateway-zero-trust-token-2026}
+  interservice:
+    core-base-url: ${CORE_SERVICE_BASE_URL:http://localhost:8081}
+    ai-base-url: ${AI_SERVICE_BASE_URL:http://localhost:8082}
+  voice:
+    public-ws-base-url: ${VOICE_PUBLIC_WS_BASE_URL:wss://your-domain.example.com}
+    public-http-base-url: ${VOICE_PUBLIC_HTTP_BASE_URL:}
+    twilio:
+      auth-token: ${TWILIO_AUTH_TOKEN:}
+      verify-signature: ${TWILIO_VERIFY_SIGNATURE:false}
+    deepgram:
+      api-key: ${DEEPGRAM_API_KEY:}
+      base-url: ${DEEPGRAM_BASE_URL:https://api.deepgram.com}
+      stt-model: ${DEEPGRAM_STT_MODEL:nova-2}
+      tts-model: ${DEEPGRAM_TTS_MODEL:aura-asteria-en}
+      timeout-ms: ${DEEPGRAM_TIMEOUT_MS:8000}
+    speech:
+      mode: ${VOICE_SPEECH_MODE:AUTO}
+      indic-primary: ${VOICE_INDIC_PRIMARY:AI4BHARAT_LOCAL}
+    ai4bharat-local:
+      enabled: ${AI4BHARAT_LOCAL_ENABLED:true}
+      base-url: ${AI4BHARAT_LOCAL_BASE_URL:http://127.0.0.1:8095}
+      timeout-ms: ${AI4BHARAT_LOCAL_TIMEOUT_MS:45000}
+    sarvam:
+      api-key: ${SARVAM_API_KEY:}
+      base-url: ${SARVAM_BASE_URL:https://api.sarvam.ai}
+      stt-model: ${SARVAM_STT_MODEL:saaras:v2}
+      tts-model: ${SARVAM_TTS_MODEL:bulbul:v2}
+      tts-speaker: ${SARVAM_TTS_SPEAKER:anushka}
+      timeout-ms: ${SARVAM_TIMEOUT_MS:10000}
+    bhashini:
+      inference-url: ${BHASHINI_INFERENCE_URL:https://dhruva-api.bhashini.gov.in/services/inference/pipeline}
+      inference-key: ${BHASHINI_INFERENCE_KEY:}
+      asr-service-id: ${BHASHINI_ASR_SERVICE_ID:ai4bharat/conformer-multilingual-dravidian-gpu--t4}
+      tts-service-id: ${BHASHINI_TTS_SERVICE_ID:ai4bharat/indic-tts-coqui-misc-gpu--t4}
+      tts-gender: ${BHASHINI_TTS_GENDER:female}
+      timeout-ms: ${BHASHINI_TIMEOUT_MS:12000}
+
+eureka:
+  instance:
+    hostname: localhost
+    ip-address: 127.0.0.1
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 12
+  client:
+    enabled: ${EUREKA_ENABLED:true}
+    registry-fetch-interval-seconds: 3
+    service-url:
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  pattern:
+    console: "[%d{yyyy-MM-dd'T'HH:mm:ss'Z',UTC}] [VOICE] [%X{traceId:-SYSTEM}] [%X{spanId:-ROOT}] [VOICE] [voice-streaming-service] [%level] [%logger{36}] - %msg%n"

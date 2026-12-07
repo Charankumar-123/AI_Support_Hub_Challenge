@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+torch>=2.3.0
+transformers>=4.46.0
+parler-tts>=0.2.2
+soundfile>=0.12.1
+numpy>=1.26.0
+accelerate>=0.34.0
+onnxruntime>=1.19.0
+edge-tts>=6.1.12

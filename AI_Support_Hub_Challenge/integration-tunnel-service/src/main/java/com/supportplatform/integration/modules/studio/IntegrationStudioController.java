@@ -52,6 +52,15 @@ public class IntegrationStudioController {
                 studioService.rotateSdkKey(principal, integrationId)));
     }
 
+    @PostMapping("/{integrationId}/test")
+    @PreAuthorize("hasAuthority('FUNC_INTEGRATION_MANAGE')")
+    public ResponseEntity<Map<String, Object>> testIntegration(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @PathVariable UUID integrationId) {
+        return ResponseEntity.ok(IntegrationStudioDtos.ok("Integration health check completed.", 200,
+                studioService.testIntegration(principal, integrationId)));
+    }
+
     @GetMapping("/{integrationId}/mappings")
     @PreAuthorize("hasAuthority('FUNC_INTEGRATION_VIEW')")
     public ResponseEntity<Map<String, Object>> listMappings(

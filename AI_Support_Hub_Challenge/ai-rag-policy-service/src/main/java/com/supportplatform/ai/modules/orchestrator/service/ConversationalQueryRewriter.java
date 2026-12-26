@@ -78,9 +78,15 @@ public class ConversationalQueryRewriter {
         }
 
         if (strategy != null && strategy.isConfigured()) {
+            // Local Ollama runs requests sequentially on one model slot; avoid firing a separate
+            // 1500ms pre-rewrite call that times out and clogs Ollama behind orphaned requests.
+            if ("OLLAMA".equalsIgnoreCase(strategy.providerKey()) && timeoutMs < 4000L) {
+                return hasHistory ? buildDeterministicContextQuery(trimmed, history) : trimmed;
+            }
+            CompletableFuture<LlmGenerationResult> future = null;
             try {
                 List<LlmChatMessage> rewritePrompt = buildRewritePrompt(trimmed, hasHistory ? history : List.of(), isNonEnglish);
-                CompletableFuture<LlmGenerationResult> future = CompletableFuture.supplyAsync(
+                future = CompletableFuture.supplyAsync(
                         () -> strategy.generate(modelName, rewritePrompt), rewriteExecutor);
                 LlmGenerationResult result = future.get(timeoutMs, TimeUnit.MILLISECONDS);
                 if (result != null && result.getContent() != null && !result.getContent().isBlank()) {
@@ -92,6 +98,9 @@ public class ConversationalQueryRewriter {
                     }
                 }
             } catch (Exception ex) {
+                if (future != null) {
+                    future.cancel(true);
+                }
                 log.debug("Query rewrite timed out or skipped ({}); using deterministic context merge", ex.getClass().getSimpleName());
             }
         }

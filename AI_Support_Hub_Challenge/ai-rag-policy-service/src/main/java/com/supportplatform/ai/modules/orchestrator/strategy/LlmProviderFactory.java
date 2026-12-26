@@ -45,10 +45,13 @@ public class LlmProviderFactory {
             return strategy;
         }
         LlmProviderStrategy fallback = strategiesByKey.getOrDefault(defaultProvider, strategiesByKey.get("OLLAMA"));
-        if (fallback != null) {
+        if (fallback != null && fallback.isConfigured()) {
             return fallback;
         }
-        return strategiesByKey.values().iterator().next();
+        return strategiesByKey.values().stream()
+                .filter(LlmProviderStrategy::isConfigured)
+                .findFirst()
+                .orElseGet(() -> fallback != null ? fallback : strategiesByKey.values().iterator().next());
     }
 
     private String normalizeProvider(String provider) {

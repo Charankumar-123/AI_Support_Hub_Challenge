@@ -46,6 +46,22 @@ public class TenantUserEntity {
     @Column(name = "status", nullable = false, length = 32)
     private String status;
 
+    @Column(name = "employee_code", length = 40)
+    private String employeeCode;
+
+    @Column(name = "primary_team_id")
+    private UUID primaryTeamId;
+
+    @Column(name = "failed_login_attempts", nullable = false)
+    @Builder.Default
+    private Integer failedLoginAttempts = 0;
+
+    @Column(name = "locked_until")
+    private Instant lockedUntil;
+
+    @Column(name = "deactivated_at")
+    private Instant deactivatedAt;
+
     @Column(name = "mfa_enabled", nullable = false)
     private Boolean mfaEnabled;
 
@@ -66,6 +82,7 @@ public class TenantUserEntity {
     protected void onCreate() {
         Instant now = Instant.now();
         if (mfaEnabled == null) mfaEnabled = false;
+        if (failedLoginAttempts == null) failedLoginAttempts = 0;
         if (createdAt == null) createdAt = now;
         if (updatedAt == null) updatedAt = now;
     }

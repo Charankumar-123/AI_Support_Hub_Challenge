@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Building2, CheckCircle2, Clock, FileText, Loader2, Shield, UserPlus, Users } from 'lucide-react';
 import { supportOrgConfigApi, tenantIamApi } from '../../services/workspaceApi';
+import { AgentRosterSettingsPanel } from '../../components/workspace/AgentRosterSettingsPanel';
+import { TeamAndAgentManagementPanel } from '../../components/workspace/TeamAndAgentManagementPanel';
 import type {
   AuditLogSummaryDto,
   DepartmentDto,
+  RetentionPolicyDto,
   SlaPolicyDto,
   SupportTeamDto,
   TenantRbacCatalogDto,
@@ -32,6 +35,12 @@ export const WorkspaceOrgConfigStaffTab: React.FC<Props> = ({
   const [departments, setDepartments] = useState<DepartmentDto[]>([]);
   const [teams, setTeams] = useState<SupportTeamDto[]>([]);
   const [slas, setSlas] = useState<SlaPolicyDto[]>([]);
+  const [retention, setRetention] = useState<RetentionPolicyDto>({
+    ticketRetentionDays: 365,
+    auditLogRetentionDays: 730,
+    attachmentRetentionDays: 180,
+    piiMaskingEnabled: true,
+  });
   const [auditLogs, setAuditLogs] = useState<AuditLogSummaryDto[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
@@ -78,6 +87,7 @@ export const WorkspaceOrgConfigStaffTab: React.FC<Props> = ({
       }
       if (canViewAudit) {
         jobs.push(supportOrgConfigApi.listAuditLogs(0, 20).then((r) => setAuditLogs(r.data.content)));
+        jobs.push(supportOrgConfigApi.getRetentionPolicy().then((r) => setRetention(r.data)).catch(() => {}));
       }
       await Promise.all(jobs);
     } catch (err) {
@@ -176,6 +186,11 @@ export const WorkspaceOrgConfigStaffTab: React.FC<Props> = ({
           {banner.type === 'ok' ? <CheckCircle2 className="h-4 w-4 text-emerald-700" /> : <AlertTriangle className="h-4 w-4 text-red-700" />}
           <span>{banner.text}</span>
         </div>
+      )}
+
+      {/* 0. Phase 3 & 4 Interactive Team, Agent Invitations & Queue Panel */}
+      {(canViewUsers || canManageUsers || canManageDepts) && (
+        <TeamAndAgentManagementPanel canManageUsers={canManageUsers} canManageTeams={canManageDepts} />
       )}
 
       {/* 1. Tenant Staff Users & Granular Functionality Matrix */}
@@ -376,7 +391,10 @@ export const WorkspaceOrgConfigStaffTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 2. Departments, Teams & SLAs */}
+      {/* 2. Agent Routing Roster, Skills & Shift Schedules */}
+      <AgentRosterSettingsPanel canConfigure={canManageUsers || canManageDepts} />
+
+      {/* 3. Departments, Teams & SLAs */}
       {(canManageDepts || canManageSla) && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {canManageDepts && (
@@ -462,23 +480,102 @@ export const WorkspaceOrgConfigStaffTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 3. Immutable Tenant Audit Logs */}
+      {/* 3. Data Retention & Immutable Tenant Audit Logs */}
       {canViewAudit && (
-        <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center gap-2">
-            <FileText className="h-4 w-4 text-slate-800" />
-            <h3 className="text-sm font-bold text-slate-900">Immutable Tenant Audit Trail</h3>
-          </div>
-          <div className="mt-3 space-y-1.5">
-            {auditLogs.map((log) => (
-              <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-100 bg-[#FAF9F6] px-3 py-2 text-xs">
-                <div>
-                  <span className="font-mono text-[11px] font-bold text-slate-900">{log.actionType}</span>
-                  <span className="ml-2 text-slate-600">{log.details}</span>
-                </div>
-                <span className="font-mono text-[10px] text-slate-500">{log.actorRole}</span>
+        <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm space-y-5">
+          {canManageSla && (
+            <div className="rounded-xl border border-stone-200 bg-[#FAF9F6] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-900">Data Retention &amp; PII Masking Policy</h3>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await supportOrgConfigApi.updateRetentionPolicy(retention);
+                    setRetention(res.data);
+                    setBanner({ type: 'ok', text: 'Data retention policy updated.' });
+                  }}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white"
+                >
+                  Save Retention Policy
+                </button>
               </div>
-            ))}
+              <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+                <label className="block">
+                  <span className="text-[10px] font-bold text-slate-500">Ticket Days</span>
+                  <input
+                    type="number"
+                    min={7}
+                    value={retention.ticketRetentionDays}
+                    onChange={(e) => setRetention((p) => ({ ...p, ticketRetentionDays: Number(e.target.value) || 365 }))}
+                    className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] font-bold text-slate-500">Audit Log Days</span>
+                  <input
+                    type="number"
+                    min={30}
+                    value={retention.auditLogRetentionDays}
+                    onChange={(e) => setRetention((p) => ({ ...p, auditLogRetentionDays: Number(e.target.value) || 730 }))}
+                    className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] font-bold text-slate-500">Attachment Days</span>
+                  <input
+                    type="number"
+                    min={7}
+                    value={retention.attachmentRetentionDays}
+                    onChange={(e) => setRetention((p) => ({ ...p, attachmentRetentionDays: Number(e.target.value) || 180 }))}
+                    className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs"
+                  />
+                </label>
+                <label className="flex items-center gap-2 pt-4 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={retention.piiMaskingEnabled}
+                    onChange={(e) => setRetention((p) => ({ ...p, piiMaskingEnabled: e.target.checked }))}
+                  />
+                  <span>PII Masking Enabled</span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-slate-800" />
+                <h3 className="text-sm font-bold text-slate-900">Immutable Tenant Audit Trail</h3>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await supportOrgConfigApi.exportAuditLogs();
+                  const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'tenant-audit-logs.json';
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-stone-50"
+              >
+                Export Audit Logs (JSON)
+              </button>
+            </div>
+            <div className="mt-3 space-y-1.5">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-100 bg-[#FAF9F6] px-3 py-2 text-xs">
+                  <div>
+                    <span className="font-mono text-[11px] font-bold text-slate-900">{log.actionType}</span>
+                    <span className="ml-2 text-slate-600">{log.details}</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500">{log.actorRole}</span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

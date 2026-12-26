@@ -1,6 +1,7 @@
 package com.supportplatform.ai.modules.orchestrator.rag;
 
 import com.supportplatform.ai.global.config.TenantFlywayMigrationRunner;
+import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.RagSourceDto;
 import com.supportplatform.ai.modules.orchestrator.embedding.EmbeddingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,18 +36,133 @@ public class HybridRrfRagRetrievalService {
     private final EmbeddingService embeddingService;
 
     public List<String> retrieveHybridTopK(String tenantSchema, String query, int topK) {
+        return retrieveHybridRichHits(tenantSchema, query, topK).stream()
+                .map(hit -> formatChunk(hit.getSourceType(), hit.getTitle(), hit.getSectionHeading(), hit.getSnippet()))
+                .toList();
+    }
+
+    public List<RagSourceDto> retrieveHybridRichHits(String tenantSchema, String query, int topK) {
         if (tenantSchema == null || !VALID_TENANT_SCHEMA.matcher(tenantSchema).matches()
                 || query == null || query.isBlank()) {
             return List.of();
         }
         int candidateLimit = Math.max(8, topK * 3);
-        List<RankedChunk> vectorHits = searchByVector(tenantSchema, query, candidateLimit);
-        List<RankedChunk> ftsHits = searchByFullText(tenantSchema, query, candidateLimit);
+        List<RichHit> vectorHits = searchRichByVector(tenantSchema, query, candidateLimit);
+        List<RichHit> ftsHits = searchRichByFullText(tenantSchema, query, candidateLimit);
 
         if (vectorHits.isEmpty() && ftsHits.isEmpty()) {
             return List.of();
         }
-        return fuseWithRrf(vectorHits, ftsHits, topK);
+        Map<UUID, Double> rrfScores = new LinkedHashMap<>();
+        Map<UUID, RichHit> hitById = new LinkedHashMap<>();
+        accumulateRichRrf(vectorHits, 1.2, rrfScores, hitById);
+        accumulateRichRrf(ftsHits, 1.0, rrfScores, hitById);
+
+        return rrfScores.entrySet().stream()
+                .sorted(Map.Entry.<UUID, Double>comparingByValue(Comparator.reverseOrder()))
+                .limit(Math.max(1, topK))
+                .map(e -> {
+                    RichHit hit = hitById.get(e.getKey());
+                    double normalizedConfidence = Math.min(0.98, Math.max(hit.baseScore(), e.getValue() * 25.0));
+                    return RagSourceDto.builder()
+                            .documentId(hit.documentId())
+                            .title(hit.title())
+                            .sourceType(hit.sourceType())
+                            .versionNumber(hit.versionNumber())
+                            .sectionHeading(hit.sectionHeading())
+                            .snippet(hit.content())
+                            .score(Math.round(normalizedConfidence * 100.0) / 100.0)
+                            .build();
+                })
+                .toList();
+    }
+
+    private record RichHit(
+            UUID chunkId,
+            UUID documentId,
+            String sourceType,
+            String title,
+            Integer versionNumber,
+            String sectionHeading,
+            String content,
+            double baseScore
+    ) {}
+
+    private void accumulateRichRrf(
+            List<RichHit> ranked,
+            double weight,
+            Map<UUID, Double> scores,
+            Map<UUID, RichHit> hitById) {
+        if (ranked == null) return;
+        for (int i = 0; i < ranked.size(); i++) {
+            RichHit item = ranked.get(i);
+            double contribution = weight / (RRF_K + (i + 1));
+            scores.merge(item.chunkId(), contribution, Double::sum);
+            hitById.putIfAbsent(item.chunkId(), item);
+        }
+    }
+
+    private List<RichHit> searchRichByVector(String tenantSchema, String query, int limit) {
+        if (!migrationRunner.isPgVectorAvailable()) {
+            return List.of();
+        }
+        float[] queryVec = embeddingService.embedQuery(query);
+        String literal = embeddingService.toPgVectorLiteral(queryVec);
+        if (literal == null) {
+            return List.of();
+        }
+        try {
+            String sql = "SELECT c.id, d.id AS document_id, d.source_type, d.title, d.active_version, c.section_heading, c.content, "
+                    + "(c.embedding OPERATOR(public.<=>) CAST(? AS public.vector)) AS dist "
+                    + "FROM \"" + tenantSchema + "\".knowledge_chunks c "
+                    + "JOIN \"" + tenantSchema + "\".knowledge_documents d ON d.id = c.document_id "
+                    + "WHERE d.status = 'PUBLISHED' "
+                    + "  AND d.visibility_scope = 'PUBLIC_CUSTOMER' "
+                    + "  AND c.visibility_scope = 'PUBLIC_CUSTOMER' "
+                    + "  AND c.embedding IS NOT NULL "
+                    + "  AND (c.embedding OPERATOR(public.<=>) CAST(? AS public.vector)) <= ? "
+                    + "ORDER BY dist ASC LIMIT ?";
+            return jdbcTemplate.query(sql, (rs, rowNum) -> new RichHit(
+                    UUID.fromString(rs.getString("id")),
+                    UUID.fromString(rs.getString("document_id")),
+                    rs.getString("source_type"),
+                    rs.getString("title"),
+                    rs.getInt("active_version"),
+                    rs.getString("section_heading"),
+                    rs.getString("content"),
+                    Math.max(0.1, 1.0 - rs.getDouble("dist"))
+            ), literal, literal, MAX_COSINE_DISTANCE, limit);
+        } catch (Exception ex) {
+            log.debug("pgvector search skipped for {}: {}", tenantSchema, ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<RichHit> searchRichByFullText(String tenantSchema, String query, int limit) {
+        try {
+            String sql = "SELECT c.id, d.id AS document_id, d.source_type, d.title, d.active_version, c.section_heading, c.content, "
+                    + "ts_rank_cd(c.search_tsv, plainto_tsquery('english', ?)) AS rank_score "
+                    + "FROM \"" + tenantSchema + "\".knowledge_chunks c "
+                    + "JOIN \"" + tenantSchema + "\".knowledge_documents d ON d.id = c.document_id "
+                    + "WHERE d.status = 'PUBLISHED' "
+                    + "  AND d.visibility_scope = 'PUBLIC_CUSTOMER' "
+                    + "  AND c.visibility_scope = 'PUBLIC_CUSTOMER' "
+                    + "  AND c.search_tsv @@ plainto_tsquery('english', ?) "
+                    + "ORDER BY rank_score DESC LIMIT ?";
+            return jdbcTemplate.query(sql, (rs, rowNum) -> new RichHit(
+                    UUID.fromString(rs.getString("id")),
+                    UUID.fromString(rs.getString("document_id")),
+                    rs.getString("source_type"),
+                    rs.getString("title"),
+                    rs.getInt("active_version"),
+                    rs.getString("section_heading"),
+                    rs.getString("content"),
+                    Math.min(0.92, Math.max(0.45, rs.getDouble("rank_score") * 2.5))
+            ), query, query, limit);
+        } catch (Exception ex) {
+            log.debug("PostgreSQL FTS search skipped for {}: {}", tenantSchema, ex.getMessage());
+            return List.of();
+        }
     }
 
     /**

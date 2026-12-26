@@ -5,6 +5,7 @@ import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.LlmChatM
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.LlmGenerationResult;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.OrchestrateTurnRequestDto;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.OrchestrateTurnResponseDto;
+import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.RagSourceDto;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.SummarizeConversationRequestDto;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.SummarizeConversationResponseDto;
 import com.supportplatform.ai.modules.orchestrator.strategy.LlmProviderStrategy;
@@ -113,7 +114,9 @@ public class AiOrchestrationService {
             req.setPreferredLanguage(languageDetectorService.displayNameFor(effectiveLang));
         }
         String retrievalQuery = queryRewriter.rewriteForRetrieval(message, req.getHistory(), strategy, activeModel, effectiveLang);
-        List<String> ragChunks = ragRetrievalService.retrieveRelevantPublicChunks(retrievalQuery, 4);
+        RagRetrievalOutcome retrieval = retrieveSourcesAndChunks(retrievalQuery, 4);
+        List<String> ragChunks = retrieval.chunks();
+        List<RagSourceDto> sourcesUsed = retrieval.sources();
 
         FrustrationAndEscalationGuard.EscalationAssessment escalation =
                 frustrationGuard.assess(message, req.getHistory(), ragChunks);
@@ -182,7 +185,7 @@ public class AiOrchestrationService {
         }
 
         String rawContent = llmResult.getContent() != null ? llmResult.getContent() : "";
-        boolean shouldEndCall = rawContent.contains("[END_CALL]");
+        boolean shouldEndCall = rawContent.contains("[END_CALL]") || isExplicitEndCallRequest(lower);
         if (rawContent.contains("[CREATE_TICKET]") || rawContent.contains("[ESCALATE_HUMAN]")) {
             humanRequested = true;
             recommendedPriority = "HIGH";
@@ -198,13 +201,16 @@ public class AiOrchestrationService {
             }
             replyText = stripControlSignals(rawContent);
         } else {
-            replyText = buildDeterministicFallbackReply(ctx.agent(), lower, ragChunks, executedToolCall, humanRequested, detectedIntent);
+            replyText = buildDeterministicFallbackReply(ctx.agent(), lower, ragChunks, executedToolCall, humanRequested, detectedIntent, toolPlan);
             onSentence.accept(replyText);
         }
 
         String resolutionType = (humanRequested || requiresApproval)
                 ? "ESCALATED_TO_HUMAN"
                 : (actionTriggered ? "ACTION_COMPLETED" : "RESOLVED_BY_AI");
+
+        ConfidenceEvaluation confEval = evaluateConfidence(
+                lower, ctx.activeConfig(), sourcesUsed, executedToolCall, req.getVerifiedExternalContext(), toolPlan);
 
         return OrchestrateTurnResponseDto.builder()
                 .replyText(replyText)
@@ -214,13 +220,18 @@ public class AiOrchestrationService {
                 .detectedIntent(detectedIntent)
                 .sentiment(sentiment)
                 .actionTriggered(actionTriggered)
-                .requiresHumanInvolvement(humanRequested || requiresApproval)
+                .requiresHumanInvolvement(humanRequested || requiresApproval || escalation.recommendHumanHandoff())
                 .requiresSupervisorApproval(requiresApproval)
                 .shouldEndCall(shouldEndCall)
                 .recommendedTicketPriority(recommendedPriority)
                 .recommendedResolutionType(resolutionType)
                 .rollingSummary(buildRollingSummary(req.getCustomerName(), detectedIntent, executedToolCall, humanRequested, message))
+                .resolvedLanguage(effectiveLang)
                 .ragChunkSnippets(ragChunks)
+                .sourcesUsed(sourcesUsed)
+                .confidenceScore(confEval.score())
+                .lowConfidence(confEval.lowConfidence())
+                .clarificationNeeded(confEval.clarificationNeeded())
                 .executedToolCall(executedToolCall)
                 .build();
     }
@@ -287,7 +298,9 @@ public class AiOrchestrationService {
             req.setPreferredLanguage(languageDetectorService.displayNameFor(effectiveLang));
         }
         String retrievalQuery = queryRewriter.rewriteForRetrieval(message, req.getHistory(), strategy, activeModel, effectiveLang);
-        List<String> ragChunks = ragRetrievalService.retrieveRelevantPublicChunks(retrievalQuery, 4);
+        RagRetrievalOutcome retrieval = retrieveSourcesAndChunks(retrievalQuery, 4);
+        List<String> ragChunks = retrieval.chunks();
+        List<RagSourceDto> sourcesUsed = retrieval.sources();
 
         // 3. Evaluate frustration/escalation, sentiment, and schema-driven tool planning
         FrustrationAndEscalationGuard.EscalationAssessment escalation =
@@ -298,55 +311,75 @@ public class AiOrchestrationService {
 
         List<OrganizationToolEntity> enabledTools = toolRepository.findAllByOrderByCategoryAscToolNameAsc()
                 .stream().filter(t -> Boolean.TRUE.equals(t.getIsEnabled())).toList();
-        String toolPlanQuery = (retrievalQuery != null && !retrievalQuery.isBlank()) ? retrievalQuery : message;
-        ToolPlanOutcome toolPlan = structuredToolPlanner.plan(toolPlanQuery, req.getHistory(), enabledTools);
-        Optional<OrganizationToolEntity> matchedTool = toolPlan.decision() == ToolPlanOutcome.Decision.EXECUTE
-                ? Optional.ofNullable(toolPlan.tool())
-                : Optional.empty();
 
         ExecutedToolCallDto executedToolCall = null;
         boolean actionTriggered = false;
         boolean requiresApproval = false;
         String recommendedPriority = "MEDIUM";
+        ToolPlanOutcome toolPlan = ToolPlanOutcome.none();
 
-        if (matchedTool.isPresent()) {
-            OrganizationToolEntity tool = matchedTool.get();
+        if (req.getPreExecutedToolCall() != null && req.getPreExecutedToolCall().getToolName() != null) {
+            executedToolCall = req.getPreExecutedToolCall();
             actionTriggered = true;
-            boolean isHighRisk = "HIGH".equalsIgnoreCase(tool.getRiskLevel());
-            requiresApproval = isHighRisk;
-            recommendedPriority = isHighRisk ? "URGENT" : "HIGH";
-            String execStatus = isHighRisk ? "PENDING_APPROVAL" : "SUCCEEDED";
-            String sanitizedInput = "{\"channel\":\"" + safe(req.getChannel(), "WEB_TEXT_CHAT")
-                    + "\",\"tool\":\"" + tool.getToolName() + "\"}";
-            String verifiedOutput = isHighRisk
-                    ? "{\"status\":\"PENDING_SUPERVISOR_APPROVAL\",\"policy\":\"HIGH_RISK_GATE\"}"
-                    : "{\"status\":\"EXECUTED_VIA_SDK\",\"tool\":\"" + tool.getToolName() + "\"}";
-
-            int latencyMs = 42;
             if (req.getConversationId() != null) {
                 toolExecutionRepository.save(ToolExecutionEntity.builder()
                         .id(UUID.randomUUID())
                         .conversationId(req.getConversationId())
-                        .toolName(tool.getToolName())
+                        .toolName(executedToolCall.getToolName())
                         .idempotencyKey("tool_exec:" + req.getConversationId() + ":" + UUID.randomUUID())
+                        .status(safe(executedToolCall.getStatus(), "SUCCEEDED"))
+                        .sanitizedInput(executedToolCall.getSanitizedInput())
+                        .verifiedOutput(executedToolCall.getVerifiedOutput())
+                        .latencyMs(executedToolCall.getLatencyMs())
+                        .traceId(MDC.get("traceId"))
+                        .build());
+            }
+        } else {
+            String toolPlanQuery = (retrievalQuery != null && !retrievalQuery.isBlank()) ? retrievalQuery : message;
+            toolPlan = structuredToolPlanner.plan(toolPlanQuery, req.getHistory(), enabledTools);
+            Optional<OrganizationToolEntity> matchedTool = toolPlan.decision() == ToolPlanOutcome.Decision.EXECUTE
+                    ? Optional.ofNullable(toolPlan.tool())
+                    : Optional.empty();
+
+            if (matchedTool.isPresent()) {
+                OrganizationToolEntity tool = matchedTool.get();
+                actionTriggered = true;
+                boolean isHighRisk = "HIGH".equalsIgnoreCase(tool.getRiskLevel());
+                requiresApproval = isHighRisk;
+                recommendedPriority = isHighRisk ? "URGENT" : "HIGH";
+                String execStatus = isHighRisk ? "PENDING_APPROVAL" : "SUCCEEDED";
+                String sanitizedInput = "{\"channel\":\"" + safe(req.getChannel(), "WEB_TEXT_CHAT")
+                        + "\",\"tool\":\"" + tool.getToolName() + "\"}";
+                String verifiedOutput = isHighRisk
+                        ? "{\"status\":\"PENDING_SUPERVISOR_APPROVAL\",\"policy\":\"HIGH_RISK_GATE\"}"
+                        : "{\"status\":\"EXECUTED_VIA_SDK\",\"tool\":\"" + tool.getToolName() + "\"}";
+
+                int latencyMs = 42;
+                if (req.getConversationId() != null) {
+                    toolExecutionRepository.save(ToolExecutionEntity.builder()
+                            .id(UUID.randomUUID())
+                            .conversationId(req.getConversationId())
+                            .toolName(tool.getToolName())
+                            .idempotencyKey("tool_exec:" + req.getConversationId() + ":" + UUID.randomUUID())
+                            .status(execStatus)
+                            .sanitizedInput(sanitizedInput)
+                            .verifiedOutput(verifiedOutput)
+                            .latencyMs(latencyMs)
+                            .traceId(MDC.get("traceId"))
+                            .build());
+                }
+
+                executedToolCall = ExecutedToolCallDto.builder()
+                        .toolName(tool.getToolName())
+                        .riskLevel(tool.getRiskLevel())
                         .status(execStatus)
                         .sanitizedInput(sanitizedInput)
                         .verifiedOutput(verifiedOutput)
                         .latencyMs(latencyMs)
-                        .traceId(MDC.get("traceId"))
-                        .build());
+                        .build();
+            } else if (humanRequested || escalation.recommendHumanHandoff()) {
+                recommendedPriority = "HIGH";
             }
-
-            executedToolCall = ExecutedToolCallDto.builder()
-                    .toolName(tool.getToolName())
-                    .riskLevel(tool.getRiskLevel())
-                    .status(execStatus)
-                    .sanitizedInput(sanitizedInput)
-                    .verifiedOutput(verifiedOutput)
-                    .latencyMs(latencyMs)
-                    .build();
-        } else if (humanRequested || escalation.recommendHumanHandoff()) {
-            recommendedPriority = "HIGH";
         }
 
         // 4. Invoke the single global platform-active LLM Provider (with automatic failover)
@@ -365,7 +398,7 @@ public class AiOrchestrationService {
         }
 
         String rawContent = llmResult.getContent() != null ? llmResult.getContent() : "";
-        boolean shouldEndCall = rawContent.contains("[END_CALL]");
+        boolean shouldEndCall = rawContent.contains("[END_CALL]") || isExplicitEndCallRequest(lower);
         if (rawContent.contains("[CREATE_TICKET]") || rawContent.contains("[ESCALATE_HUMAN]")) {
             humanRequested = true;
             recommendedPriority = "HIGH";
@@ -375,13 +408,15 @@ public class AiOrchestrationService {
 
         String replyText = !rawContent.isBlank()
                 ? stripControlSignals(rawContent)
-                : buildDeterministicFallbackReply(agent, lower, ragChunks, executedToolCall, humanRequested, detectedIntent);
+                : buildDeterministicFallbackReply(agent, lower, ragChunks, executedToolCall, humanRequested, detectedIntent, toolPlan);
 
         String resolutionType = (humanRequested || requiresApproval)
                 ? "ESCALATED_TO_HUMAN"
                 : (actionTriggered ? "ACTION_COMPLETED" : "RESOLVED_BY_AI");
 
         String rollingSummary = buildRollingSummary(req.getCustomerName(), detectedIntent, executedToolCall, humanRequested, message);
+        ConfidenceEvaluation confEval = evaluateConfidence(
+                lower, activeConfig, sourcesUsed, executedToolCall, req.getVerifiedExternalContext(), toolPlan);
 
         return OrchestrateTurnResponseDto.builder()
                 .replyText(replyText)
@@ -391,13 +426,18 @@ public class AiOrchestrationService {
                 .detectedIntent(detectedIntent)
                 .sentiment(sentiment)
                 .actionTriggered(actionTriggered)
-                .requiresHumanInvolvement(humanRequested || requiresApproval)
+                .requiresHumanInvolvement(humanRequested || requiresApproval || escalation.recommendHumanHandoff())
                 .requiresSupervisorApproval(requiresApproval)
                 .shouldEndCall(shouldEndCall)
                 .recommendedTicketPriority(recommendedPriority)
                 .recommendedResolutionType(resolutionType)
                 .rollingSummary(rollingSummary)
+                .resolvedLanguage(effectiveLang)
                 .ragChunkSnippets(ragChunks)
+                .sourcesUsed(sourcesUsed)
+                .confidenceScore(confEval.score())
+                .lowConfidence(confEval.lowConfidence())
+                .clarificationNeeded(confEval.clarificationNeeded())
                 .executedToolCall(executedToolCall)
                 .build();
     }
@@ -479,6 +519,22 @@ public class AiOrchestrationService {
     protected String buildDeterministicFallbackReply(
             AiAgentEntity agent, String lower, List<String> ragChunks,
             ExecutedToolCallDto toolCall, boolean humanRequested, String intent) {
+        return buildDeterministicFallbackReply(agent, lower, ragChunks, toolCall, humanRequested, intent, null);
+    }
+
+    protected String buildDeterministicFallbackReply(
+            AiAgentEntity agent, String lower, List<String> ragChunks,
+            ExecutedToolCallDto toolCall, boolean humanRequested, String intent, ToolPlanOutcome toolPlan) {
+        if (toolPlan != null && toolPlan.decision() == ToolPlanOutcome.Decision.ASK_MISSING_SLOT) {
+            String toolLabel = toolPlan.tool() != null
+                    ? toolPlan.tool().getToolName().replace("_", " ")
+                    : "request";
+            if ("reference_id".equals(toolPlan.missingSlotName())) {
+                return "I would be happy to check that for you. Could you please share your booking, order, or reference number?";
+            }
+            return "Before I proceed with your " + toolLabel + " request, could you please share your "
+                    + (toolPlan.missingSlotName() != null ? toolPlan.missingSlotName().replace("_", " ") : "reference details") + "?";
+        }
         if (toolCall != null) {
             String cleanTool = toolCall.getToolName().replace("_", " ");
             if ("PENDING_APPROVAL".equals(toolCall.getStatus())) {
@@ -488,6 +544,9 @@ public class AiOrchestrationService {
         }
         if (humanRequested) {
             return "I have escalated your conversation to a human support specialist and created a support ticket so our team can assist you right away.";
+        }
+        if (isExplicitEndCallRequest(lower)) {
+            return "Thank you for calling! Goodbye and have a wonderful day.";
         }
         if (isPoliteClosing(lower)) {
             return "You're very welcome! Have a wonderful day, and feel free to reach out anytime.";
@@ -500,12 +559,117 @@ public class AiOrchestrationService {
                     ? agent.getDefaultLanguage() : "English";
             return "Our primary support language is " + lang + ". Please let me know how I can help you today.";
         }
+        if (isPersonalLookupOrStatusQuery(lower)) {
+            return "I'd be happy to help check your booking or status. Could you please share your booking reference number, or let me know if you'd like me to connect you with a human specialist?";
+        }
         if (!ragChunks.isEmpty()) {
             // Strip internal [SOURCE_TYPE · Title] bracket prefix so spoken TTS sounds completely natural
             String cleanFact = ragChunks.get(0).replaceFirst("^\\[[^\\]]+\\]\\s*", "").trim();
             return cleanFact;
         }
-        return "I'd be happy to help with that. Could you share a few more details, or let me know if you'd like me to connect you with a human specialist?";
+        return "I don't have verified information on that specific detail yet. Could you share a bit more context or clarify your question, or would you like me to connect you with a human specialist?";
+    }
+
+    private record RagRetrievalOutcome(List<String> chunks, List<RagSourceDto> sources) {}
+    private record ConfidenceEvaluation(double score, boolean lowConfidence, boolean clarificationNeeded) {}
+
+    private RagRetrievalOutcome retrieveSourcesAndChunks(String query, int topK) {
+        List<RagSourceDto> rich = ragRetrievalService.retrieveRichPublicHits(query, topK);
+        if (rich != null && !rich.isEmpty()) {
+            List<String> chunks = rich.stream()
+                    .map(s -> {
+                        String hdr = (s.getSectionHeading() != null && !s.getSectionHeading().isBlank()
+                                && !s.getSectionHeading().equalsIgnoreCase(s.getTitle()))
+                                ? s.getSourceType() + " · " + s.getTitle() + " — " + s.getSectionHeading()
+                                : s.getSourceType() + " · " + s.getTitle();
+                        return "[" + hdr + "] " + s.getSnippet();
+                    })
+                    .toList();
+            return new RagRetrievalOutcome(chunks, rich);
+        }
+        List<String> legacyChunks = ragRetrievalService.retrieveRelevantPublicChunks(query, topK);
+        if (legacyChunks == null || legacyChunks.isEmpty()) {
+            return new RagRetrievalOutcome(List.of(), List.of());
+        }
+        List<RagSourceDto> derivedSources = legacyChunks.stream()
+                .map(c -> RagSourceDto.builder()
+                        .title(c.startsWith("[") && c.contains("]") ? c.substring(1, c.indexOf(']')) : "Knowledge Base")
+                        .sourceType("KNOWLEDGE_BASE")
+                        .versionNumber(1)
+                        .snippet(c.replaceFirst("^\\[[^\\]]+\\]\\s*", "").trim())
+                        .score(0.75)
+                        .build())
+                .toList();
+        return new RagRetrievalOutcome(legacyChunks, derivedSources);
+    }
+
+    private ConfidenceEvaluation evaluateConfidence(
+            String lower,
+            AiConfigVersionEntity activeConfig,
+            List<RagSourceDto> sourcesUsed,
+            ExecutedToolCallDto toolCall,
+            String verifiedExternalContext,
+            ToolPlanOutcome toolPlan) {
+        double threshold = (activeConfig != null && activeConfig.getConfidenceThreshold() != null)
+                ? activeConfig.getConfidenceThreshold().doubleValue()
+                : 0.70;
+        if (toolCall != null && !"FAILED".equalsIgnoreCase(toolCall.getStatus())) {
+            return new ConfidenceEvaluation(0.95, false, false);
+        }
+        if (verifiedExternalContext != null && !verifiedExternalContext.isBlank()) {
+            return new ConfidenceEvaluation(0.90, false, false);
+        }
+        if (toolPlan != null && toolPlan.decision() == ToolPlanOutcome.Decision.ASK_MISSING_SLOT) {
+            return new ConfidenceEvaluation(0.45, true, true);
+        }
+        if (sourcesUsed != null && !sourcesUsed.isEmpty()) {
+            double maxScore = sourcesUsed.stream().mapToDouble(RagSourceDto::getScore).max().orElse(0.6);
+            double normalized = Math.min(0.96, Math.max(0.55, maxScore));
+            boolean low = normalized < threshold;
+            return new ConfidenceEvaluation(Math.round(normalized * 100.0) / 100.0, low, low);
+        }
+        if (isPoliteClosing(lower) || isGreeting(lower) || isExplicitEndCallRequest(lower)) {
+            return new ConfidenceEvaluation(0.92, false, false);
+        }
+        return new ConfidenceEvaluation(0.25, true, true);
+    }
+
+    private boolean isGreeting(String lower) {
+        if (lower == null) return false;
+        String cleaned = lower.replaceAll("[^a-z\\s]", "").trim();
+        return cleaned.equals("hi") || cleaned.equals("hello") || cleaned.equals("hey")
+                || cleaned.equals("good morning") || cleaned.equals("good afternoon") || cleaned.equals("good evening");
+    }
+
+    private boolean isPersonalLookupOrStatusQuery(String lower) {
+        if (lower == null) return false;
+        return lower.contains("status")
+                || lower.contains("availability")
+                || lower.contains("available")
+                || lower.contains("my booking")
+                || lower.contains("my order")
+                || lower.contains("my refund")
+                || lower.contains("my room");
+    }
+
+    private boolean isExplicitEndCallRequest(String lower) {
+        if (lower == null || lower.isBlank()) return false;
+        String cleaned = lower.replaceAll("[^\\p{L}\\p{M}\\s]", " ").replaceAll("\\s+", " ").trim();
+        return cleaned.contains("end the call")
+                || cleaned.contains("end call")
+                || cleaned.contains("cut the call")
+                || cleaned.contains("cut to the call")
+                || cleaned.contains("cut call")
+                || cleaned.contains("hang up")
+                || cleaned.contains("disconnect the call")
+                || cleaned.contains("close the call")
+                || cleaned.contains("stop the call")
+                || cleaned.equals("bye")
+                || cleaned.equals("goodbye")
+                || cleaned.equals("disconnect")
+                || cleaned.contains("కాల్ కట్")
+                || cleaned.contains("కాల్ ఆప")
+                || cleaned.contains("కాల్ ఎండ్");
     }
 
     private boolean isPoliteClosing(String lower) {

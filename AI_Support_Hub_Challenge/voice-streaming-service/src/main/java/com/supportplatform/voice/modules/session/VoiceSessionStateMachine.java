@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -127,6 +128,30 @@ public class VoiceSessionStateMachine {
 
     public VoiceSessionContext getSession(String wsSessionId) {
         return activeSessions.get(wsSessionId);
+    }
+
+    public java.util.Optional<VoiceSessionContext> findByConversationId(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        return activeSessions.values().stream()
+                .filter(c -> conversationId.equalsIgnoreCase(c.getConversationId()))
+                .findFirst();
+    }
+
+    public void forwardCustomerSpeechOnlyDuringHumanTakeover(VoiceSessionContext ctx, String transcriptText) {
+        if (ctx == null || transcriptText == null || transcriptText.isBlank()) {
+            return;
+        }
+        JsonNode meta = objectMapper.valueToTree(Map.of(
+                "detectedIntent", "HUMAN_TAKEOVER",
+                "sentiment", "NEUTRAL",
+                "recommendedResolutionType", "ESCALATED_HUMAN",
+                "rollingSummary", "",
+                "actionTriggered", false,
+                "requiresHumanInvolvement", false
+        ));
+        queueTurnPersistence(ctx, transcriptText, "", meta);
     }
 
     public enum DtmfVerificationOutcome {
@@ -289,13 +314,23 @@ public class VoiceSessionStateMachine {
             }
         }
 
-        // Fire-and-forget async DB persistence to core-platform-service (0ms impact on
-        // voice audio!)
+        // Persist conversation turn serially so Turn 1 creates conversationId cleanly before Turn 2 runs,
+        // and await synchronously only when an action/escalation ticket number must be returned right away.
         final JsonNode finalDoneData = doneData;
-        CompletableFuture.runAsync(() -> persistStreamedTurnAsync(ctx, transcriptText, finalText, finalDoneData));
+        CompletableFuture<Void> persistFuture = queueTurnPersistence(ctx, transcriptText, finalText, finalDoneData);
+        boolean needsImmediateTicket = finalDoneData != null
+                && (finalDoneData.path("actionTriggered").asBoolean(false)
+                || finalDoneData.path("requiresHumanInvolvement").asBoolean(false));
+        if (needsImmediateTicket) {
+            try {
+                persistFuture.get(2500, TimeUnit.MILLISECONDS);
+            } catch (Exception ex) {
+                log.debug("Timed out awaiting immediate ticket persistence: {}", ex.getMessage());
+            }
+        }
 
         boolean shouldEndCall = doneData != null && doneData.path("shouldEndCall").asBoolean(false);
-        return new VoiceTurnOutcome(finalText, ctx.getConversationId(), "AI_ACTIVE", null,
+        return new VoiceTurnOutcome(finalText, ctx.getConversationId(), "AI_ACTIVE", ctx.getTicketNumber(),
                 ctx.isCustomerVerified() ? "OTP_VERIFIED" : "UNVERIFIED", shouldEndCall);
     }
 
@@ -319,7 +354,14 @@ public class VoiceSessionStateMachine {
                 "actionTriggered", false,
                 "requiresHumanInvolvement", false
         ));
-        CompletableFuture.runAsync(() -> persistStreamedTurnAsync(ctx, customerMessage, aiReply, closingMeta));
+        queueTurnPersistence(ctx, customerMessage, aiReply, closingMeta);
+    }
+
+    private CompletableFuture<Void> queueTurnPersistence(
+            VoiceSessionContext ctx, String customerMessage, String aiReply, JsonNode doneData) {
+        return ctx.getPendingPersistRef().updateAndGet(prev ->
+                prev.handle((ignored, err) -> null)
+                        .thenRunAsync(() -> persistStreamedTurnAsync(ctx, customerMessage, aiReply, doneData)));
     }
 
     private void persistStreamedTurnAsync(
@@ -350,10 +392,28 @@ public class VoiceSessionStateMachine {
                     .build();
             HttpResponse<String> response = getHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
-                String savedConvId = objectMapper.readTree(response.body()).path("data").path("conversationId")
-                        .asText("");
+                JsonNode data = objectMapper.readTree(response.body()).path("data");
+                String savedConvId = data.path("conversationId").asText("");
                 if (!savedConvId.isBlank()) {
                     ctx.setConversationId(savedConvId);
+                }
+                String savedOwnership = data.path("ownershipState").asText("");
+                if (!savedOwnership.isBlank()) {
+                    ctx.setOwnershipState(savedOwnership);
+                }
+                if (ctx.isBrowserSession() && ctx.getOutboundFrameEmitter() != null && ctx.getConversationId() != null) {
+                    try {
+                        ctx.getOutboundFrameEmitter().accept(objectMapper.writeValueAsString(Map.of(
+                                "event", "session_linked",
+                                "conversationId", ctx.getConversationId(),
+                                "ownershipState", ctx.getOwnershipState() != null ? ctx.getOwnershipState() : "AI_ACTIVE",
+                                "ticketNumber", data.path("ticketNumber").asText(""))));
+                    } catch (Exception ignored) {
+                    }
+                }
+                String savedTicket = data.path("ticketNumber").asText("");
+                if (!savedTicket.isBlank()) {
+                    ctx.setTicketNumber(savedTicket);
                 }
             }
         } catch (Exception ex) {
@@ -444,11 +504,74 @@ public class VoiceSessionStateMachine {
         ctx.setEndedAt(Instant.now());
         ctx.setState(VoiceSessionState.ENDED);
         long seconds = ctx.connectedSeconds();
-        return meterExactProRataCall(
+        try {
+            ctx.getPendingPersistRef().get().get(2000, TimeUnit.MILLISECONDS);
+        } catch (Exception ex) {
+            log.debug("Timed out awaiting final turn persist before call finalization: {}", ex.getMessage());
+        }
+
+        String finalTicketNumber = finalizeVoiceCallTicket(ctx, seconds);
+        Map<String, Object> metering = new LinkedHashMap<>(meterExactProRataCall(
                 ctx.getTenantKey(),
                 ctx.getCallSessionId(),
                 seconds,
-                "BROWSER".equalsIgnoreCase(ctx.getProvider()) ? "WEB_VOICE_CHAT" : "TELEPHONE_CALL");
+                "BROWSER".equalsIgnoreCase(ctx.getProvider()) ? "WEB_VOICE_CHAT" : "TELEPHONE_CALL"));
+        if (ctx.getConversationId() != null && !ctx.getConversationId().isBlank()) {
+            metering.put("conversationId", ctx.getConversationId());
+        }
+        if (finalTicketNumber != null && !finalTicketNumber.isBlank()) {
+            metering.put("ticketNumber", finalTicketNumber);
+        }
+        if (ctx.getTrackingToken() != null && !ctx.getTrackingToken().isBlank()) {
+            metering.put("trackingToken", ctx.getTrackingToken());
+        }
+        return metering;
+    }
+
+    private String finalizeVoiceCallTicket(VoiceSessionContext ctx, long seconds) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (ctx.getConversationId() != null && !ctx.getConversationId().isBlank()) {
+                body.put("conversationId", ctx.getConversationId());
+            }
+            body.put("senderHandle", ctx.getSenderHandle() != null ? ctx.getSenderHandle() : ctx.getCallSessionId());
+            body.put("senderName", ctx.getSenderName() != null ? ctx.getSenderName() : "Voice Caller");
+            body.put("connectedSeconds", Math.max(0L, seconds));
+            body.put("language", ctx.getPreferredLanguage() != null ? ctx.getPreferredLanguage() : "en");
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(resolveCoreBaseUrl() + "/api/v1/internal/channels/" + ctx.getTenantKey()
+                            + "/web-voice/finalize-call"))
+                    .timeout(Duration.ofSeconds(4))
+                    .header("Content-Type", "application/json")
+                    .header("X-Internal-Gateway-Secret", gatewaySharedSecret)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> response = getHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                JsonNode data = objectMapper.readTree(response.body()).path("data");
+                String convId = data.path("conversationId").asText("");
+                if (!convId.isBlank()) {
+                    ctx.setConversationId(convId);
+                }
+                String ticketNum = data.path("ticketNumber").asText("");
+                String tktToken = data.path("trackingToken").asText("");
+                if (!tktToken.isBlank()) {
+                    ctx.setTrackingToken(tktToken);
+                }
+                if (!ticketNum.isBlank()) {
+                    ctx.setTicketNumber(ticketNum);
+                    return ticketNum;
+                }
+            } else {
+                log.warn("Post-call finalize-call returned HTTP {} for tenant={}",
+                        response.statusCode(), ctx.getTenantKey());
+            }
+        } catch (Exception ex) {
+            log.warn("Post-call ticket creation call failed for session={}: {}",
+                    ctx.getCallSessionId(), ex.getMessage());
+        }
+        return ctx.getTicketNumber();
     }
 
     /**

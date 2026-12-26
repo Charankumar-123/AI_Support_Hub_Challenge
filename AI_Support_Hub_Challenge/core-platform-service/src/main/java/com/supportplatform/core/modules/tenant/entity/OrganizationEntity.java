@@ -11,6 +11,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.Instant;
 import java.util.UUID;
 
 @Entity
@@ -35,6 +36,9 @@ public class OrganizationEntity extends CommonAuditEntity {
     @Column(name = "name", nullable = false, length = 160)
     private String name;
 
+    @Column(name = "admin_email", length = 160)
+    private String adminEmail;
+
     @Column(name = "industry_type", nullable = false, length = 40)
     private String industryType;
 
@@ -43,6 +47,12 @@ public class OrganizationEntity extends CommonAuditEntity {
 
     @Column(name = "status", nullable = false, length = 40)
     private String status;
+
+    @Column(name = "suspended_reason", length = 300)
+    private String suspendedReason;
+
+    @Column(name = "deactivated_at")
+    private Instant deactivatedAt;
 
     @Column(name = "default_timezone", nullable = false, length = 64)
     private String defaultTimezone;

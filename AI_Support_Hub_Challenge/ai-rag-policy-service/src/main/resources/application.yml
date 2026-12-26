@@ -53,6 +53,7 @@ platform:
     default-provider: ${LLM_ACTIVE_PROVIDER:${LLM_DEFAULT_PROVIDER:OLLAMA}}
     active-model: ${LLM_ACTIVE_MODEL:}
     ollama:
+      enabled: ${OLLAMA_ENABLED:true}
       base-url: ${OLLAMA_BASE_URL:http://127.0.0.1:11434}
       default-model: ${OLLAMA_DEFAULT_MODEL:llama3.2:3b}
       timeout-ms: ${OLLAMA_TIMEOUT_MS:45000}
@@ -65,7 +66,7 @@ platform:
       base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
       api-key: ${GEMINI_API_KEY:}
       default-model: ${GEMINI_DEFAULT_MODEL:gemini-3.5-flash-lite}
-      timeout-ms: ${GEMINI_TIMEOUT_MS:10000}
+      timeout-ms: ${GEMINI_TIMEOUT_MS:20000}
     grok:
       base-url: ${GROK_BASE_URL:https://api.x.ai}
       api-key: ${GROK_API_KEY:}

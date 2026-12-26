@@ -6,6 +6,8 @@ import com.supportplatform.grpc.provisioning.RollbackTenantSchemaRequest;
 import com.supportplatform.grpc.provisioning.RollbackTenantSchemaResponse;
 import com.supportplatform.grpc.provisioning.TenantSchemaProvisioningGrpc;
 import com.supportplatform.integration.global.config.TenantFlywayMigrationRunner;
+import com.supportplatform.integration.global.multitenancy.TenantContextHolder;
+import com.supportplatform.integration.modules.studio.RestToolExecutionService;
 import io.grpc.stub.StreamObserver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +29,7 @@ public class TenantIntegrationProvisioningGrpcServiceImpl
 
     private final TenantFlywayMigrationRunner migrationRunner;
     private final JdbcTemplate jdbcTemplate;
+    private final RestToolExecutionService restToolExecutionService;
 
     @Override
     public void provisionTenantSchema(
@@ -38,6 +41,15 @@ public class TenantIntegrationProvisioningGrpcServiceImpl
         try {
             int appliedMigrations = migrationRunner.provisionAndMigrateTenantSchema(tenantSchema);
             int seededRecords = seedDefaultSdkIntegration(request);
+            if ("ECOMMERCE".equalsIgnoreCase(request.getIndustryType())) {
+                try {
+                    TenantContextHolder.setTenantSchema(tenantSchema);
+                    seededRecords += restToolExecutionService.seedDefaultEcommerceRestIntegration(
+                            tenantSchema, request.getOrganizationName());
+                } finally {
+                    TenantContextHolder.clear();
+                }
+            }
 
             ProvisionTenantSchemaResponse response = ProvisionTenantSchemaResponse.builder()
                     .success(true)

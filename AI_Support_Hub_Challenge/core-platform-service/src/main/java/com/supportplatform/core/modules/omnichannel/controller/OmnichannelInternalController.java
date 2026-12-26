@@ -5,6 +5,7 @@ import com.supportplatform.core.global.dto.response.APIResponse;
 import com.supportplatform.core.global.dto.response.ApiSuccess;
 import com.supportplatform.core.global.dto.response.Response;
 import com.supportplatform.core.global.exception.ApiException;
+import com.supportplatform.core.modules.omnichannel.dto.OmnichannelDtos.FinalizeVoiceCallRequestDto;
 import com.supportplatform.core.modules.omnichannel.dto.OmnichannelDtos.RecordStreamedVoiceTurnRequestDto;
 import com.supportplatform.core.modules.omnichannel.service.OmnichannelOrchestrationService;
 import com.supportplatform.core.modules.tenant.entity.OrganizationEntity;
@@ -44,13 +45,7 @@ public class OmnichannelInternalController {
             @PathVariable String tenantKey,
             @RequestHeader(value = "X-Internal-Gateway-Secret", required = false) String providedSecret,
             @Valid @RequestBody RecordStreamedVoiceTurnRequestDto req) {
-        if (providedSecret == null || gatewaySharedSecret == null || gatewaySharedSecret.isBlank()
-                || !MessageDigest.isEqual(
-                        gatewaySharedSecret.getBytes(StandardCharsets.UTF_8),
-                        providedSecret.getBytes(StandardCharsets.UTF_8))) {
-            throw new ApiException("Forbidden: invalid internal service secret.", HttpStatus.FORBIDDEN);
-        }
-
+        verifyInternalSecret(providedSecret);
         OrganizationEntity org = orchestrationService.resolveActiveOrg(tenantKey);
         try {
             TenantContextHolder.setTenantSchema(org.getTenantSchema());
@@ -58,6 +53,31 @@ public class OmnichannelInternalController {
             return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Streamed voice turn persisted.", HttpStatus.OK, saved)));
         } finally {
             TenantContextHolder.clear();
+        }
+    }
+
+    @PostMapping("/web-voice/finalize-call")
+    public ResponseEntity<APIResponse<Map<String, Object>>> finalizeVoiceCall(
+            @PathVariable String tenantKey,
+            @RequestHeader(value = "X-Internal-Gateway-Secret", required = false) String providedSecret,
+            @RequestBody FinalizeVoiceCallRequestDto req) {
+        verifyInternalSecret(providedSecret);
+        OrganizationEntity org = orchestrationService.resolveActiveOrg(tenantKey);
+        try {
+            TenantContextHolder.setTenantSchema(org.getTenantSchema());
+            Map<String, Object> finalized = orchestrationService.finalizeVoiceCall(org, req);
+            return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Voice call finalized and ticket ensured.", HttpStatus.OK, finalized)));
+        } finally {
+            TenantContextHolder.clear();
+        }
+    }
+
+    private void verifyInternalSecret(String providedSecret) {
+        if (providedSecret == null || gatewaySharedSecret == null || gatewaySharedSecret.isBlank()
+                || !MessageDigest.isEqual(
+                        gatewaySharedSecret.getBytes(StandardCharsets.UTF_8),
+                        providedSecret.getBytes(StandardCharsets.UTF_8))) {
+            throw new ApiException("Forbidden: invalid internal service secret.", HttpStatus.FORBIDDEN);
         }
     }
 }

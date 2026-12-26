@@ -27,6 +27,7 @@ class TenantAiProvisioningGrpcServiceTest {
     @Test
     void shouldProvisionTenantAiSchemaSeedIndustryToolsAndRollbackCleanly() {
         String tenantSchema = "tenant_test_ai_ecom";
+        jdbcTemplate.execute("DROP SCHEMA IF EXISTS \"" + tenantSchema + "\" CASCADE");
         AtomicReference<ProvisionTenantSchemaResponse> provisionResult = new AtomicReference<>();
 
         aiProvisioningService.provisionTenantSchema(
@@ -49,7 +50,7 @@ class TenantAiProvisioningGrpcServiceTest {
 
         Integer toolCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(1) FROM \"" + tenantSchema + "\".organization_tools", Integer.class);
-        assertThat(toolCount).isEqualTo(6);
+        assertThat(toolCount).isEqualTo(17);
 
         // Verify Compensating Rollback Drops the Tenant Schema
         AtomicReference<RollbackTenantSchemaResponse> rollbackResult = new AtomicReference<>();

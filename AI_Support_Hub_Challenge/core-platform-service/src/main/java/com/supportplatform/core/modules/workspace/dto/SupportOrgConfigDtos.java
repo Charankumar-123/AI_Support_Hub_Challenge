@@ -143,7 +143,14 @@ public class SupportOrgConfigDtos {
         private Boolean isEnabled;
         private String providerName;
         private String endpointAddress;
+        private String externalAccountId;
         private String welcomeMessage;
+        private boolean hasEncryptedCredentials;
+        private String credentialsHint;
+        private String allowedDomains;
+        private String lastTestedAtUtc;
+        private String lastTestStatus;
+        private String lastTestMessage;
         private String updatedAtUtc;
     }
 
@@ -159,8 +166,41 @@ public class SupportOrgConfigDtos {
         @NotBlank
         private String providerName;
         private String endpointAddress;
+        private String externalAccountId;
         @NotBlank
         private String welcomeMessage;
+        private String apiCredential;
+        private String allowedDomains;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ChannelTestResultDto {
+        private String channelType;
+        private String status;
+        private String message;
+        private String testedAtUtc;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RetentionPolicyDto {
+        @NotNull
+        @Min(7)
+        private Integer ticketRetentionDays;
+        @NotNull
+        @Min(30)
+        private Integer auditLogRetentionDays;
+        @NotNull
+        @Min(7)
+        private Integer attachmentRetentionDays;
+        @NotNull
+        private Boolean piiMaskingEnabled;
+        private String updatedAtUtc;
     }
 
     @Data

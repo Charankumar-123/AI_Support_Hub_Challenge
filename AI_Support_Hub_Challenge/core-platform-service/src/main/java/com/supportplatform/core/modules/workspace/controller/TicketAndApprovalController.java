@@ -13,6 +13,7 @@ import com.supportplatform.core.modules.workspace.dto.TicketAndApprovalDtos.Tick
 import com.supportplatform.core.modules.workspace.dto.TicketAndApprovalDtos.TicketSummaryDto;
 import com.supportplatform.core.modules.workspace.dto.TicketAndApprovalDtos.UpdateTicketRequestDto;
 import com.supportplatform.core.modules.workspace.service.TicketAndApprovalService;
+import com.supportplatform.core.modules.workspace.service.TicketManagementService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -36,6 +37,7 @@ import java.util.UUID;
 public class TicketAndApprovalController {
 
     private final TicketAndApprovalService service;
+    private final TicketManagementService ticketManagementService;
 
     @GetMapping("/tickets")
     @PreAuthorize("hasAuthority('FUNC_TICKET_QUEUE_VIEW')")
@@ -43,10 +45,13 @@ public class TicketAndApprovalController {
             @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
             @RequestParam(defaultValue = "ALL") String queue,
             @RequestParam(defaultValue = "ALL") String status,
+            @RequestParam(defaultValue = "ALL") String priority,
+            @RequestParam(defaultValue = "ALL") String category,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Tickets loaded.", HttpStatus.OK,
-                service.listTickets(principal, queue, status, page, size))));
+                ticketManagementService.listTickets(principal, queue, status, priority, category, search, page, size))));
     }
 
     @GetMapping("/tickets/{ticketId}")

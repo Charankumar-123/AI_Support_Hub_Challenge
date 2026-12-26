@@ -48,6 +48,24 @@ public class ChannelConfigEntity {
     @Column(name = "config_json", columnDefinition = "TEXT")
     private String configJson;
 
+    @Column(name = "encrypted_credentials", columnDefinition = "TEXT")
+    private String encryptedCredentials;
+
+    @Column(name = "credentials_hint", length = 64)
+    private String credentialsHint;
+
+    @Column(name = "allowed_domains", length = 500)
+    private String allowedDomains;
+
+    @Column(name = "last_tested_at")
+    private Instant lastTestedAt;
+
+    @Column(name = "last_test_status", length = 32)
+    private String lastTestStatus;
+
+    @Column(name = "last_test_message", length = 300)
+    private String lastTestMessage;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 

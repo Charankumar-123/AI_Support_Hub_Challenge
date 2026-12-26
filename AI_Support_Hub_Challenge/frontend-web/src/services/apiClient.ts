@@ -2,6 +2,7 @@ import { ENV } from '../config/env';
 import { clearAuthSession, setAuthSession } from '../store/authSession';
 import type {
   APIResponse,
+  AcceptInviteRequestDto,
   AdminCreditPackDto,
   AdminPlanDto,
   AdminRateCardDto,
@@ -10,9 +11,14 @@ import type {
   CreateOnboardingRegistrationRequestDto,
   CreatePaymentOrderRequestDto,
   CreatePlatformUserRequestDto,
+  InvitationPreviewDto,
   OnboardingProvisioningStatusResponseDto,
   OnboardingRegistrationDetailResponseDto,
   OnboardingRegistrationSummaryDto,
+  OrganizationDetailDto,
+  OrganizationLifecycleStatus,
+  OrganizationSummaryDto,
+  OrganizationUsageSummaryDto,
   PagedResponse,
   PaymentTransactionSummaryDto,
   PlatformOverviewDto,
@@ -21,9 +27,11 @@ import type {
   PlatformUserSummaryDto,
   PricingCatalogResponseDto,
   RazorpayOrderResponseDto,
+  RegisterOrganizationRequestDto,
   SagaSummaryDto,
   TenantKeyAvailabilityResponseDto,
   TenantSummaryDto,
+  UpdateOrganizationSubscriptionRequestDto,
   UpdatePlatformUserAccessRequestDto,
   WorkspaceOverviewResponseDto,
 } from '../types/api';
@@ -109,10 +117,12 @@ async function executeFetch<T>(
   allowRefreshRetry = true
 ): Promise<APIResponse<T>> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Trace-Id': generateTraceId(),
     ...customHeaders,
   };
+  if (!(options.body instanceof FormData) && !('Content-Type' in headers)) {
+    headers['Content-Type'] = 'application/json';
+  }
 
   const response = await fetch(`${ENV.API_BASE_URL}${path}`, {
     ...options,
@@ -335,6 +345,28 @@ export const authApi = {
     });
   },
 
+  previewInvite: async (token: string): Promise<APIResponse<InvitationPreviewDto>> => {
+    return request<InvitationPreviewDto>(
+      `/public/invitations/preview?token=${encodeURIComponent(token)}`,
+      {},
+      {},
+      false,
+      true
+    );
+  },
+
+  acceptInvite: async (body: AcceptInviteRequestDto): Promise<APIResponse<AuthSessionResponseDto>> => {
+    return request<AuthSessionResponseDto>(
+      '/auth/accept-invite',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      {},
+      false
+    );
+  },
+
   me: async (): Promise<APIResponse<AuthSessionResponseDto>> => {
     return request<AuthSessionResponseDto>('/auth/me');
   },
@@ -527,5 +559,83 @@ export const platformOpsApi = {
     return request<PagedResponse<OnboardingRegistrationSummaryDto>>(
       `/platform/ops/onboarding-registrations?page=${page}&size=${size}`
     );
+  },
+};
+
+export const platformOrgApi = {
+  registerOrganization: async (
+    body: RegisterOrganizationRequestDto
+  ): Promise<APIResponse<OrganizationDetailDto>> => {
+    return request<OrganizationDetailDto>('/platform/organizations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  listOrganizations: async (
+    params: { status?: string; search?: string; page?: number; size?: number } = {},
+    bypassCache = false
+  ): Promise<APIResponse<PagedResponse<OrganizationSummaryDto>>> => {
+    const query = new URLSearchParams();
+    if (params.status && params.status !== 'ALL') query.set('status', params.status);
+    if (params.search?.trim()) query.set('search', params.search.trim());
+    query.set('page', String(params.page ?? 0));
+    query.set('size', String(params.size ?? 20));
+    return request<PagedResponse<OrganizationSummaryDto>>(
+      `/platform/organizations?${query.toString()}`,
+      {},
+      {},
+      true,
+      bypassCache
+    );
+  },
+  getOrganizationDetail: async (
+    organizationId: string,
+    bypassCache = true
+  ): Promise<APIResponse<OrganizationDetailDto>> => {
+    return request<OrganizationDetailDto>(
+      `/platform/organizations/${organizationId}`,
+      {},
+      {},
+      true,
+      bypassCache
+    );
+  },
+  getOrganizationUsage: async (
+    organizationId: string,
+    bypassCache = true
+  ): Promise<APIResponse<OrganizationUsageSummaryDto>> => {
+    return request<OrganizationUsageSummaryDto>(
+      `/platform/organizations/${organizationId}/usage`,
+      {},
+      {},
+      true,
+      bypassCache
+    );
+  },
+  updateStatus: async (
+    organizationId: string,
+    status: OrganizationLifecycleStatus | 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED',
+    reason?: string
+  ): Promise<APIResponse<OrganizationDetailDto>> => {
+    return request<OrganizationDetailDto>(`/platform/organizations/${organizationId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, reason }),
+    });
+  },
+  updateSubscription: async (
+    organizationId: string,
+    body: UpdateOrganizationSubscriptionRequestDto
+  ): Promise<APIResponse<OrganizationDetailDto>> => {
+    return request<OrganizationDetailDto>(`/platform/organizations/${organizationId}/subscription`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+  resendInvitation: async (
+    organizationId: string
+  ): Promise<APIResponse<OrganizationDetailDto>> => {
+    return request<OrganizationDetailDto>(`/platform/organizations/${organizationId}/invitations/resend`, {
+      method: 'POST',
+    });
   },
 };

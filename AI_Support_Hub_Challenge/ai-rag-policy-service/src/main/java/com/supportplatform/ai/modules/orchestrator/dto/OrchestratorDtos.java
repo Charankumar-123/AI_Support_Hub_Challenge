@@ -46,6 +46,8 @@ public class OrchestratorDtos {
         private String interruptedAssistantPrefix;
         private String preferredLanguage;
         private List<LlmChatMessage> history;
+        private ExecutedToolCallDto preExecutedToolCall;
+        private String verifiedExternalContext;
     }
 
     @Data
@@ -59,6 +61,20 @@ public class OrchestratorDtos {
         private String sanitizedInput;
         private String verifiedOutput;
         private int latencyMs;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RagSourceDto {
+        private UUID documentId;
+        private String title;
+        private String sourceType;
+        private Integer versionNumber;
+        private String sectionHeading;
+        private String snippet;
+        private double score;
     }
 
     @Data
@@ -79,7 +95,12 @@ public class OrchestratorDtos {
         private String recommendedTicketPriority;
         private String recommendedResolutionType; // RESOLVED_BY_AI, ACTION_COMPLETED, ESCALATED_TO_HUMAN
         private String rollingSummary;
+        private String resolvedLanguage;
         private List<String> ragChunkSnippets;
+        private List<RagSourceDto> sourcesUsed;
+        private Double confidenceScore;
+        private Boolean lowConfidence;
+        private Boolean clarificationNeeded;
         private ExecutedToolCallDto executedToolCall;
     }
 

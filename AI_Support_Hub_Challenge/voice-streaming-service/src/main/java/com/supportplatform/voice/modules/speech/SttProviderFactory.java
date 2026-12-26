@@ -81,8 +81,9 @@ public class SttProviderFactory {
 
     public Optional<SpeechToTextStrategy> resolveFailover(String failedProvider, String languageCode) {
         boolean isIndic = isIndicLanguage(languageCode);
+        // Never fail over Indic voice calls (Telugu/Tamil/Hindi/etc.) to English-only Deepgram STT
         List<String> order = isIndic
-                ? List.of("AI4BHARAT_LOCAL", "SARVAM", "BHASHINI", "DEEPGRAM")
+                ? List.of("AI4BHARAT_LOCAL", "SARVAM", "BHASHINI")
                 : List.of("DEEPGRAM", "SARVAM", "AI4BHARAT_LOCAL", "BHASHINI");
         for (String key : order) {
             if (key.equalsIgnoreCase(failedProvider)) continue;

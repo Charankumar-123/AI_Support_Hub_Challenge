@@ -45,6 +45,13 @@ public class PlatformUserEntity extends CommonAuditEntity {
     @Column(name = "status", nullable = false, length = 32)
     private String status;
 
+    @Column(name = "failed_login_attempts", nullable = false)
+    @Builder.Default
+    private Integer failedLoginAttempts = 0;
+
+    @Column(name = "locked_until")
+    private Instant lockedUntil;
+
     @Column(name = "last_login_at")
     private Instant lastLoginAt;
 }

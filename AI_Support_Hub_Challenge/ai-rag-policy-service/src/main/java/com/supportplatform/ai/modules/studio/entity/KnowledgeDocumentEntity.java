@@ -42,6 +42,9 @@ public class KnowledgeDocumentEntity {
     @Column(name = "active_version", nullable = false)
     private Integer activeVersion;
 
+    @Column(name = "original_filename", length = 255)
+    private String originalFilename;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -49,8 +52,13 @@ public class KnowledgeDocumentEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
     @PrePersist
     protected void onCreate() {
-        if (createdAt == null) createdAt = Instant.now();
+        Instant now = Instant.now();
+        if (createdAt == null) createdAt = now;
+        if (updatedAt == null) updatedAt = now;
     }
 }

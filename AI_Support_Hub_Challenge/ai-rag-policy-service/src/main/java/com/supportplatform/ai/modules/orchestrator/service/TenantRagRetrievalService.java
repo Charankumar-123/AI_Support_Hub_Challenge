@@ -1,6 +1,7 @@
 package com.supportplatform.ai.modules.orchestrator.service;
 
 import com.supportplatform.ai.global.multitenancy.TenantContextHolder;
+import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.RagSourceDto;
 import com.supportplatform.ai.modules.orchestrator.rag.HybridRrfRagRetrievalService;
 import com.supportplatform.ai.modules.studio.entity.KnowledgeChunkEntity;
 import com.supportplatform.ai.modules.studio.entity.KnowledgeDocumentEntity;
@@ -90,7 +91,10 @@ public class TenantRagRetrievalService {
                 .map(chunk -> {
                     KnowledgeDocumentEntity doc = publishedPublicDocs.get(chunk.getDocumentId());
                     int s = score(queryTokens, doc, chunk.getContent());
-                    return new ScoredChunk(formatChunk(doc, chunk.getContent()), s);
+                    String formatted = doc != null
+                            ? "[" + doc.getSourceType() + " · " + doc.getTitle() + "] " + chunk.getContent()
+                            : chunk.getContent();
+                    return new ScoredChunk(formatted, s);
                 })
                 .filter(sc -> sc.score() > 0)
                 .sorted(Comparator.comparingInt(ScoredChunk::score).reversed())
@@ -99,11 +103,66 @@ public class TenantRagRetrievalService {
                 .toList();
     }
 
-    private String formatChunk(KnowledgeDocumentEntity doc, String content) {
-        if (doc == null) {
-            return content;
+    @Transactional(readOnly = true)
+    public List<RagSourceDto> retrieveRichPublicHits(String customerQuery, int topK) {
+        if (customerQuery == null || customerQuery.isBlank()) {
+            return List.of();
         }
-        return "[" + doc.getSourceType() + " · " + doc.getTitle() + "] " + content;
+        String tenantSchema = TenantContextHolder.getTenantSchema();
+        if (hybridRrfRagRetrievalService != null && tenantSchema != null && !tenantSchema.isBlank()) {
+            List<RagSourceDto> hybridHits = hybridRrfRagRetrievalService.retrieveHybridRichHits(tenantSchema, customerQuery, topK);
+            if (!hybridHits.isEmpty()) {
+                return hybridHits;
+            }
+        }
+        Map<UUID, KnowledgeDocumentEntity> publishedPublicDocs = documentRepository
+                .findByStatusIgnoreCaseAndVisibilityScopeIgnoreCaseOrderByCreatedAtDesc(
+                        "PUBLISHED", "PUBLIC_CUSTOMER", PageRequest.of(0, 100))
+                .stream()
+                .collect(Collectors.toMap(KnowledgeDocumentEntity::getId, Function.identity(), (a, b) -> a));
+
+        if (publishedPublicDocs.isEmpty()) {
+            return List.of();
+        }
+
+        List<KnowledgeChunkEntity> chunks = chunkRepository
+                .findByDocumentIdInAndVisibilityScopeOrderByCreatedAtDesc(
+                        publishedPublicDocs.keySet(), "PUBLIC_CUSTOMER", PageRequest.of(0, 250));
+        if (chunks.isEmpty()) {
+            return List.of();
+        }
+
+        Set<String> queryTokens = tokenize(customerQuery);
+        if (queryTokens.isEmpty()) {
+            return List.of();
+        }
+        return chunks.stream()
+                .map(chunk -> {
+                    KnowledgeDocumentEntity doc = publishedPublicDocs.get(chunk.getDocumentId());
+                    int s = score(queryTokens, doc, chunk.getContent());
+                    double normalizedScore = Math.min(0.95, s / Math.max(2.0, queryTokens.size() * 2.5));
+                    return RagSourceDto.builder()
+                            .documentId(doc != null ? doc.getId() : chunk.getDocumentId())
+                            .title(doc != null ? doc.getTitle() : "Knowledge Document")
+                            .sourceType(doc != null ? doc.getSourceType() : "POLICY_DOC")
+                            .versionNumber(doc != null && doc.getActiveVersion() != null ? doc.getActiveVersion() : 1)
+                            .sectionHeading(chunk.getSectionHeading())
+                            .snippet(chunk.getContent())
+                            .score(Math.round(normalizedScore * 100.0) / 100.0)
+                            .build();
+                })
+                .filter(hit -> hit.getScore() > 0.0)
+                .sorted(Comparator.comparingDouble(RagSourceDto::getScore).reversed())
+                .limit(Math.max(1, topK))
+                .toList();
+    }
+
+    private String formatSourceHeader(RagSourceDto s) {
+        String header = (s.getSectionHeading() != null && !s.getSectionHeading().isBlank()
+                && !s.getSectionHeading().equalsIgnoreCase(s.getTitle()))
+                ? s.getSourceType() + " · " + s.getTitle() + " — " + s.getSectionHeading()
+                : s.getSourceType() + " · " + s.getTitle();
+        return "[" + header + "] " + s.getSnippet();
     }
 
     private Set<String> tokenize(String text) {

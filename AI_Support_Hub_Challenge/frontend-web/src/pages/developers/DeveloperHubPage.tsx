@@ -359,6 +359,50 @@ export const DeveloperHubPage: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Mobile App SDK & Omnichannel Integration Endpoints */}
+          <div className="mt-10 rounded-2xl border border-stone-200 bg-white p-6 sm:p-8">
+            <div className="flex items-center gap-2.5">
+              <Code2 className="h-5 w-5 text-emerald-700" />
+              <h2 className="font-['Plus_Jakarta_Sans'] text-xl font-bold text-slate-900">
+                Mobile App SDK (Android / iOS / Flutter) &amp; Omnichannel APIs
+              </h2>
+            </div>
+            <p className="mt-2 text-xs text-slate-600">
+              Embed support directly inside mobile apps and connect WhatsApp, Email, and PSTN Voice onto one unified customer timeline:
+            </p>
+            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-stone-200 bg-[#FAF9F6] p-4 text-xs">
+                <p className="font-bold text-slate-900">Android (Kotlin) / iOS (Swift) / Flutter REST Flow</p>
+                <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] text-stone-100">{`// 1. Initialize unified customer session
+POST /api/v1/public/mobile/{tenantKey}/sessions
+{
+  "customerHandle": "+919876543210",
+  "customerName": "Charan",
+  "secondaryEmail": "charan@example.com",
+  "preferredLanguage": "te-IN"
+}
+
+// 2. Send in-app support message (returns ticket + trackingToken)
+POST /api/v1/public/mobile/{tenantKey}/messages
+{ "senderHandle": "+919876543210", "message": "Where is my order?" }
+
+// 3. Fetch unified cross-channel history (Voice + WhatsApp + Email + Chat)
+GET /api/v1/public/mobile/{tenantKey}/history?handle=+919876543210`}</pre>
+              </div>
+              <div className="rounded-xl border border-stone-200 bg-[#FAF9F6] p-4 text-xs space-y-2">
+                <p className="font-bold text-slate-900">Webhook &amp; Track Ticket Security Endpoints</p>
+                <ul className="space-y-1.5 font-mono text-[11px] text-slate-700">
+                  <li><strong>WhatsApp (Twilio / Meta):</strong> POST /api/v1/public/webhooks/{'{tenantKey}'}/whatsapp</li>
+                  <li><strong>Email Inbound (Mailgun/SendGrid):</strong> POST /api/v1/public/webhooks/{'{tenantKey}'}/email</li>
+                  <li><strong>PSTN Voice (Twilio):</strong> POST /api/v1/voice/public/twilio/incoming</li>
+                  <li><strong>PSTN Voice (Exotel):</strong> POST /api/v1/voice/public/exotel/incoming</li>
+                  <li><strong>Track Ticket OTP:</strong> POST /api/v1/public/channels/{'{tenantKey}'}/tickets/track/request-otp</li>
+                  <li><strong>Tokenized Ticket Access:</strong> GET /api/v1/public/channels/{'{tenantKey}'}/tickets/{'{ticketNumber}'}?track={'{token}'}</li>
+                </ul>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </div>

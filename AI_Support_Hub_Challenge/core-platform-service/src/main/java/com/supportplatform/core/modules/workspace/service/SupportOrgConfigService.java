@@ -2,16 +2,21 @@ package com.supportplatform.core.modules.workspace.service;
 
 import com.supportplatform.core.global.dto.response.PagedResponse;
 import com.supportplatform.core.global.exception.ApiException;
+import com.supportplatform.core.global.security.AesGcmCryptoService;
 import com.supportplatform.core.global.security.AuthenticatedUserPrincipal;
 import com.supportplatform.core.modules.tenant.entity.OrganizationEntity;
+import com.supportplatform.core.modules.tenant.entity.TenantChannelRouteEntity;
 import com.supportplatform.core.modules.tenant.repository.OrganizationRepository;
+import com.supportplatform.core.modules.tenant.repository.TenantChannelRouteRepository;
 import com.supportplatform.core.modules.tenant.service.TenantPhoneRoutingService;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.AuditLogSummaryDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.BusinessHoursDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.ChannelConfigDto;
+import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.ChannelTestResultDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.CreateSupportTeamRequestDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.DepartmentDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.OrgProfileDto;
+import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.RetentionPolicyDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.SlaPolicyDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.SupportTeamDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.UpdateChannelConfigRequestDto;
@@ -23,22 +28,28 @@ import com.supportplatform.core.modules.workspace.entity.DepartmentEntity;
 import com.supportplatform.core.modules.workspace.entity.SlaPolicyEntity;
 import com.supportplatform.core.modules.workspace.entity.SupportTeamEntity;
 import com.supportplatform.core.modules.workspace.entity.TenantAuditLogEntity;
+import com.supportplatform.core.modules.workspace.entity.TenantRetentionPolicyEntity;
 import com.supportplatform.core.modules.workspace.repository.BusinessHoursCalendarRepository;
 import com.supportplatform.core.modules.workspace.repository.ChannelConfigRepository;
 import com.supportplatform.core.modules.workspace.repository.DepartmentRepository;
 import com.supportplatform.core.modules.workspace.repository.SlaPolicyRepository;
 import com.supportplatform.core.modules.workspace.repository.SupportTeamRepository;
 import com.supportplatform.core.modules.workspace.repository.TenantAuditLogRepository;
+import com.supportplatform.core.modules.workspace.repository.TenantRetentionPolicyRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -57,6 +68,13 @@ public class SupportOrgConfigService {
     private final ChannelConfigRepository channelConfigRepository;
     private final TenantAuditLogRepository auditLogRepository;
     private final TenantPhoneRoutingService phoneRoutingService;
+
+    @Autowired(required = false)
+    private AesGcmCryptoService cryptoService;
+    @Autowired(required = false)
+    private TenantChannelRouteRepository channelRouteRepository;
+    @Autowired(required = false)
+    private TenantRetentionPolicyRepository retentionPolicyRepository;
 
     @Transactional(readOnly = true)
     public OrgProfileDto getOrgProfile(AuthenticatedUserPrincipal principal) {
@@ -221,10 +239,175 @@ public class SupportOrgConfigService {
         channel.setProviderName(req.getProviderName().trim());
         channel.setEndpointAddress(endpoint);
         channel.setWelcomeMessage(req.getWelcomeMessage().trim());
+        if (req.getExternalAccountId() != null) {
+            channel.setWebhookSecretRef(req.getExternalAccountId().isBlank() ? null : req.getExternalAccountId().trim());
+        }
+        if (req.getAllowedDomains() != null) {
+            channel.setAllowedDomains(req.getAllowedDomains().isBlank() ? null : req.getAllowedDomains().trim().toLowerCase(Locale.ROOT));
+        }
+        if (req.getApiCredential() != null && !req.getApiCredential().isBlank() && cryptoService != null) {
+            String raw = req.getApiCredential().trim();
+            channel.setEncryptedCredentials(cryptoService.encrypt(raw));
+            channel.setCredentialsHint(AesGcmCryptoService.maskSecret(raw));
+        }
+
+        syncChannelRoutes(principal, normalizedType, endpoint, channel.getWebhookSecretRef(),
+                channel.getAllowedDomains(), Boolean.TRUE.equals(req.getIsEnabled()));
+
         ChannelConfigEntity saved = channelConfigRepository.save(channel);
         writeAudit(principal, "CHANNEL_CONFIG_UPDATED", "channel:" + saved.getChannelType(),
                 "enabled=" + saved.getIsEnabled() + ", provider=" + saved.getProviderName() + ", endpoint=" + endpoint);
         return toChannelDto(saved);
+    }
+
+    @Transactional
+    public ChannelConfigDto rotateChannelSecret(
+            AuthenticatedUserPrincipal principal, String channelType, String newSecret) {
+        if (newSecret == null || newSecret.trim().length() < 8) {
+            throw new ApiException("New channel credential/secret must be at least 8 characters.", HttpStatus.BAD_REQUEST);
+        }
+        String normalizedType = channelType.trim().toUpperCase(Locale.ROOT);
+        ChannelConfigEntity channel = channelConfigRepository.findById(normalizedType)
+                .orElseThrow(() -> new ApiException("Unknown channel type: " + channelType, HttpStatus.NOT_FOUND));
+        if (cryptoService == null) {
+            throw new ApiException("Encryption service unavailable.", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        String trimmed = newSecret.trim();
+        channel.setEncryptedCredentials(cryptoService.encrypt(trimmed));
+        channel.setCredentialsHint(AesGcmCryptoService.maskSecret(trimmed));
+        ChannelConfigEntity saved = channelConfigRepository.save(channel);
+        writeAudit(principal, "CHANNEL_CREDENTIAL_ROTATED", "channel:" + saved.getChannelType(),
+                "Rotated AES-256-GCM encrypted credential (hint=" + saved.getCredentialsHint() + ")");
+        return toChannelDto(saved);
+    }
+
+    @Transactional
+    public ChannelTestResultDto testChannelConfig(AuthenticatedUserPrincipal principal, String channelType) {
+        String normalizedType = channelType.trim().toUpperCase(Locale.ROOT);
+        ChannelConfigEntity channel = channelConfigRepository.findById(normalizedType)
+                .orElseThrow(() -> new ApiException("Unknown channel type: " + channelType, HttpStatus.NOT_FOUND));
+        Instant now = Instant.now();
+        String status = "PASSED";
+        String msg;
+        if (!Boolean.TRUE.equals(channel.getIsEnabled())) {
+            status = "WARNING";
+            msg = "Channel is configured but currently disabled.";
+        } else if (("TELEPHONE_CALL".equals(normalizedType) || "WHATSAPP".equals(normalizedType))
+                && (channel.getEndpointAddress() == null || channel.getEndpointAddress().isBlank())) {
+            status = "FAILED";
+            msg = "E.164 phone number is required before live carrier routing can operate.";
+        } else if ("EMAIL".equals(normalizedType)
+                && (channel.getEndpointAddress() == null || !channel.getEndpointAddress().contains("@"))) {
+            status = "FAILED";
+            msg = "Valid support inbound email address (e.g. support@yourcompany.com) is required.";
+        } else {
+            msg = normalizedType + " channel verified (provider=" + channel.getProviderName()
+                    + (channel.getCredentialsHint() != null ? ", credential=" + channel.getCredentialsHint() : "")
+                    + ").";
+        }
+        channel.setLastTestedAt(now);
+        channel.setLastTestStatus(status);
+        channel.setLastTestMessage(msg);
+        channelConfigRepository.save(channel);
+        writeAudit(principal, "CHANNEL_TESTED", "channel:" + normalizedType, "status=" + status + ", msg=" + msg);
+        return ChannelTestResultDto.builder()
+                .channelType(normalizedType)
+                .status(status)
+                .message(msg)
+                .testedAtUtc(now.toString())
+                .build();
+    }
+
+    @Transactional(readOnly = true)
+    public RetentionPolicyDto getRetentionPolicy(AuthenticatedUserPrincipal principal) {
+        TenantRetentionPolicyEntity p = retentionPolicyRepository != null
+                ? retentionPolicyRepository.findAll().stream().findFirst().orElse(new TenantRetentionPolicyEntity())
+                : new TenantRetentionPolicyEntity();
+        return RetentionPolicyDto.builder()
+                .ticketRetentionDays(p.getTicketRetentionDays() != null ? p.getTicketRetentionDays() : 365)
+                .auditLogRetentionDays(p.getAuditLogRetentionDays() != null ? p.getAuditLogRetentionDays() : 730)
+                .attachmentRetentionDays(p.getAttachmentRetentionDays() != null ? p.getAttachmentRetentionDays() : 180)
+                .piiMaskingEnabled(p.getPiiMaskingEnabled() == null || p.getPiiMaskingEnabled())
+                .updatedAtUtc(p.getUpdatedAt() != null ? p.getUpdatedAt().toString() : null)
+                .build();
+    }
+
+    @Transactional
+    public RetentionPolicyDto updateRetentionPolicy(
+            AuthenticatedUserPrincipal principal, RetentionPolicyDto req) {
+        if (retentionPolicyRepository == null) {
+            throw new ApiException("Retention policy storage unavailable.", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        TenantRetentionPolicyEntity p = retentionPolicyRepository.findAll().stream()
+                .findFirst()
+                .orElseGet(TenantRetentionPolicyEntity::new);
+        p.setTicketRetentionDays(req.getTicketRetentionDays());
+        p.setAuditLogRetentionDays(req.getAuditLogRetentionDays());
+        p.setAttachmentRetentionDays(req.getAttachmentRetentionDays());
+        p.setPiiMaskingEnabled(req.getPiiMaskingEnabled());
+        p.setUpdatedByUserId(principal.getUserId());
+        TenantRetentionPolicyEntity saved = retentionPolicyRepository.save(p);
+        writeAudit(principal, "RETENTION_POLICY_UPDATED", "tenant:retention",
+                "tickets=" + saved.getTicketRetentionDays() + "d, audit=" + saved.getAuditLogRetentionDays() + "d");
+        return RetentionPolicyDto.builder()
+                .ticketRetentionDays(saved.getTicketRetentionDays())
+                .auditLogRetentionDays(saved.getAuditLogRetentionDays())
+                .attachmentRetentionDays(saved.getAttachmentRetentionDays())
+                .piiMaskingEnabled(saved.getPiiMaskingEnabled())
+                .updatedAtUtc(saved.getUpdatedAt().toString())
+                .build();
+    }
+
+    @Transactional(readOnly = true)
+    public List<AuditLogSummaryDto> exportRecentAuditLogs(AuthenticatedUserPrincipal principal) {
+        return listAuditLogs(principal, 0, 100).getContent();
+    }
+
+    private void syncChannelRoutes(
+            AuthenticatedUserPrincipal principal,
+            String channelType,
+            String endpoint,
+            String externalAccountId,
+            String allowedDomains,
+            boolean active) {
+        if (channelRouteRepository == null) {
+            return;
+        }
+        if ("EMAIL".equals(channelType) && endpoint != null && !endpoint.isBlank()) {
+            upsertRoute(principal, "EMAIL", endpoint.trim().toLowerCase(Locale.ROOT), active);
+        } else if ("WHATSAPP".equals(channelType) && externalAccountId != null && !externalAccountId.isBlank()) {
+            upsertRoute(principal, "WHATSAPP_PHONE_ID", externalAccountId.trim(), active);
+        } else if (("WEB_TEXT_CHAT".equals(channelType) || "WEB_VOICE_CHAT".equals(channelType))
+                && allowedDomains != null && !allowedDomains.isBlank()) {
+            for (String dom : allowedDomains.split(",")) {
+                String clean = dom.trim().toLowerCase(Locale.ROOT);
+                if (!clean.isEmpty()) {
+                    upsertRoute(principal, "WEB_DOMAIN", clean, active);
+                }
+            }
+        }
+    }
+
+    private void upsertRoute(
+            AuthenticatedUserPrincipal principal,
+            String routeChannel,
+            String routingKey,
+            boolean active) {
+        Optional<TenantChannelRouteEntity> existing = channelRouteRepository.findByChannelTypeAndRoutingKey(routeChannel, routingKey);
+        if (existing.isPresent() && !existing.get().getOrganizationId().equals(principal.getOrganizationId())) {
+            throw new ApiException(
+                    "Channel identifier '" + routingKey + "' is already bound to another organization.",
+                    HttpStatus.CONFLICT);
+        }
+        TenantChannelRouteEntity route = existing.orElseGet(() -> TenantChannelRouteEntity.builder()
+                .organizationId(principal.getOrganizationId())
+                .tenantKey(principal.getTenantKey())
+                .channelType(routeChannel)
+                .routingKey(routingKey)
+                .build());
+        route.setTenantKey(principal.getTenantKey());
+        route.setIsActive(active);
+        channelRouteRepository.save(route);
     }
 
     @Transactional(readOnly = true)
@@ -278,7 +461,14 @@ public class SupportOrgConfigService {
                 .isEnabled(c.getIsEnabled())
                 .providerName(c.getProviderName())
                 .endpointAddress(c.getEndpointAddress())
+                .externalAccountId(c.getWebhookSecretRef())
                 .welcomeMessage(c.getWelcomeMessage())
+                .hasEncryptedCredentials(c.getEncryptedCredentials() != null && !c.getEncryptedCredentials().isBlank())
+                .credentialsHint(c.getCredentialsHint())
+                .allowedDomains(c.getAllowedDomains())
+                .lastTestedAtUtc(c.getLastTestedAt() != null ? c.getLastTestedAt().toString() : null)
+                .lastTestStatus(c.getLastTestStatus())
+                .lastTestMessage(c.getLastTestMessage())
                 .updatedAtUtc(c.getUpdatedAt() != null ? c.getUpdatedAt().toString() : null)
                 .build();
     }

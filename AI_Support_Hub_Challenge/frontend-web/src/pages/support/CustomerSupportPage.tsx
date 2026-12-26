@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,17 +11,26 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  Ticket,
   User,
 } from 'lucide-react';
 import { omnichannelApi } from '../../services/workspaceApi';
 import type { OmnichannelReplyResponseDto, PublicOrganizationChannelsDto } from '../../types/workspace';
+import { CustomerTicketTrackerPanel } from '../../components/support/CustomerTicketTrackerPanel';
 import { RealtimeVoiceCallPanel } from './RealtimeVoiceCallPanel';
 
-type ActiveChannelMode = 'WEB_VOICE_CHAT' | 'WEB_TEXT_CHAT' | 'WHATSAPP' | 'EMAIL' | 'TELEPHONE_CALL';
+type ActiveChannelMode =
+  | 'WEB_VOICE_CHAT'
+  | 'WEB_TEXT_CHAT'
+  | 'WHATSAPP'
+  | 'EMAIL'
+  | 'TELEPHONE_CALL'
+  | 'TICKETS';
 
 interface ChatTurn {
   id: string;
-  sender: 'CUSTOMER' | 'AI';
+  sender: 'CUSTOMER' | 'AI' | 'AGENT' | 'SYSTEM';
+  senderName?: string | null;
   channel: string;
   text: string;
   state?: string;
@@ -30,17 +39,29 @@ interface ChatTurn {
 
 export const CustomerSupportPage: React.FC = () => {
   const { tenantKey = '' } = useParams();
+  const [searchParams] = useSearchParams();
   const [config, setConfig] = useState<PublicOrganizationChannelsDto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Default to the clean Real-Time Voice Assistant experience
-  const [channelMode, setChannelMode] = useState<ActiveChannelMode>('WEB_VOICE_CHAT');
+  // Default to the clean Real-Time Voice Assistant experience (or deep-linked Tickets tab)
+  const deepLinkedTicket = searchParams.get('ticket');
+  const deepLinkedToken = searchParams.get('track');
+  const deepLinkedTab = searchParams.get('tab');
+  const [trackedTicketNumber, setTrackedTicketNumber] = useState<string | null>(deepLinkedTicket);
+  const [trackedTicketToken, setTrackedTicketToken] = useState<string | null>(deepLinkedToken);
+  const [channelMode, setChannelMode] = useState<ActiveChannelMode>(
+    deepLinkedTicket || deepLinkedToken || deepLinkedTab === 'tickets' ? 'TICKETS' : 'WEB_VOICE_CHAT'
+  );
   const [senderHandle, setSenderHandle] = useState<string>('+919876543210');
   const [senderName, setSenderName] = useState<string>('Guest Customer');
+  const [emailSubject, setEmailSubject] = useState<string>('Support Inquiry via Email');
   const [showProfileEdit, setShowProfileEdit] = useState<boolean>(false);
 
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
+  const [ownershipState, setOwnershipState] = useState<string>('AI_ACTIVE');
+  const [activeAgentName, setActiveAgentName] = useState<string | null>(null);
+  const [estimatedWaitMinutes, setEstimatedWaitMinutes] = useState<number>(0);
   const [inputText, setInputText] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -67,7 +88,7 @@ export const CustomerSupportPage: React.FC = () => {
   }, [tenantKey]);
 
   const sendMessage = async (textToSend: string) => {
-    if (!textToSend.trim() || !tenantKey) return;
+    if (!textToSend.trim() || !tenantKey || channelMode === 'TICKETS') return;
     setSending(true);
     setError(null);
     setTurns((prev) => [
@@ -82,24 +103,88 @@ export const CustomerSupportPage: React.FC = () => {
         senderHandle,
         senderName,
         message: textToSend.trim(),
-        subject: channelMode === 'EMAIL' ? 'Support Inquiry via Email' : undefined,
+        subject: channelMode === 'EMAIL' ? emailSubject.trim() || 'Support Inquiry via Email' : undefined,
       });
       const reply: OmnichannelReplyResponseDto = res.data;
       setConversationId(reply.conversationId);
       setVerificationLevel(reply.verificationLevel);
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          sender: 'AI',
-          channel: reply.channelType,
-          text: reply.replyText,
-          state: reply.conversationState,
-          ticketNumber: reply.ticketNumber,
-        },
-      ]);
+      if (reply.ticketNumber) {
+        setTrackedTicketNumber(reply.ticketNumber);
+      }
+      if (reply.trackingToken) {
+        setTrackedTicketToken(reply.trackingToken);
+      }
+      if (reply.ownershipState) {
+        setOwnershipState(reply.ownershipState);
+      }
+      if (reply.activeAgentName !== undefined) {
+        setActiveAgentName(reply.activeAgentName ?? null);
+      }
+      if (typeof reply.estimatedWaitMinutes === 'number') {
+        setEstimatedWaitMinutes(reply.estimatedWaitMinutes);
+      }
+      if (reply.replyText && reply.replyText.trim().length > 0) {
+        setTurns((prev) => [
+          ...prev,
+          {
+            id: `a_${Date.now()}`,
+            sender: 'AI',
+            channel: reply.channelType,
+            text: reply.replyText,
+            state: reply.conversationState,
+            ticketNumber: reply.ticketNumber,
+          },
+        ]);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to process support message.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!tenantKey || !conversationId || !senderHandle || channelMode === 'WEB_VOICE_CHAT' || channelMode === 'TICKETS') {
+      return;
+    }
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await omnichannelApi.pollConversationMessages(tenantKey, conversationId, senderHandle);
+        const poll = res.data;
+        setOwnershipState(poll.ownershipState || 'AI_ACTIVE');
+        setActiveAgentName(poll.activeAgentName || null);
+        setEstimatedWaitMinutes(poll.estimatedWaitMinutes || 0);
+        if (poll.messages && poll.messages.length > 0) {
+          setTurns(
+            poll.messages.map((m) => ({
+              id: m.id,
+              sender:
+                m.senderType === 'CUSTOMER' || m.senderType === 'AGENT' || m.senderType === 'SYSTEM'
+                  ? m.senderType
+                  : 'AI',
+              senderName: m.senderName,
+              channel: channelMode,
+              text: m.content,
+            }))
+          );
+        }
+      } catch {
+        // ignore transient poll failures
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [tenantKey, conversationId, senderHandle, channelMode]);
+
+  const handleRequestHumanClick = async () => {
+    if (!tenantKey || !conversationId || !senderHandle) return;
+    setSending(true);
+    try {
+      const res = await omnichannelApi.requestHuman(tenantKey, conversationId, senderHandle);
+      setOwnershipState(res.data.ownershipState);
+      setActiveAgentName(res.data.activeAgentName);
+      setEstimatedWaitMinutes(res.data.estimatedWaitMinutes || 0);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to request human specialist.');
     } finally {
       setSending(false);
     }
@@ -166,6 +251,7 @@ export const CustomerSupportPage: React.FC = () => {
     { id: 'WHATSAPP', label: 'WhatsApp', icon: Smartphone },
     { id: 'EMAIL', label: 'Email', icon: Mail },
     { id: 'TELEPHONE_CALL', label: 'Phone Simulator', icon: PhoneCall },
+    { id: 'TICKETS', label: 'My Tickets & Follow-Up', icon: Ticket },
   ];
 
   return (
@@ -263,22 +349,61 @@ export const CustomerSupportPage: React.FC = () => {
           })}
         </div>
 
-        {/* Mode 1: Dedicated Hands-Free Real-Time Voice Assistant */}
-        {channelMode === 'WEB_VOICE_CHAT' ? (
-          <div className="mt-5">
-            <RealtimeVoiceCallPanel
-              tenantKey={tenantKey}
-              organizationName={config.organizationName}
-              welcomeMessage={voiceWelcome}
-              senderName={senderName}
-              senderHandle={senderHandle}
-              verificationLevel={verificationLevel}
-              onVerificationChange={setVerificationLevel}
-            />
-          </div>
-        ) : (
+        {/* Mode 1: Dedicated Hands-Free Real-Time Voice Assistant (kept mounted so tab switches never cut an active call) */}
+        <div className={channelMode === 'WEB_VOICE_CHAT' ? 'mt-5' : 'hidden'}>
+          <RealtimeVoiceCallPanel
+            tenantKey={tenantKey}
+            organizationName={config.organizationName}
+            welcomeMessage={voiceWelcome}
+            senderName={senderName}
+            senderHandle={senderHandle}
+            verificationLevel={verificationLevel}
+            onVerificationChange={setVerificationLevel}
+            onTrackTicket={(tktNum, token) => {
+              setTrackedTicketNumber(tktNum);
+              if (token) setTrackedTicketToken(token);
+              setChannelMode('TICKETS');
+            }}
+          />
+        </div>
+
+        {channelMode === 'TICKETS' ? (
+          <CustomerTicketTrackerPanel
+            tenantKey={tenantKey}
+            senderHandle={senderHandle}
+            initialTicketNumber={trackedTicketNumber}
+            initialTrackToken={trackedTicketToken}
+          />
+        ) : channelMode !== 'WEB_VOICE_CHAT' ? (
           /* Mode 2: Clean Text / WhatsApp / Email / Phone Simulator Chat */
           <div className="mt-5">
+            {channelMode === 'EMAIL' && (
+              <div className="mb-3 grid grid-cols-1 gap-2.5 rounded-xl border border-stone-200 bg-[#FAF9F6] p-3 text-xs sm:grid-cols-2">
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Your Email Address
+                  </label>
+                  <input
+                    type="email"
+                    value={senderHandle}
+                    onChange={(e) => setSenderHandle(e.target.value)}
+                    placeholder="you@gmail.com"
+                    className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                    Email Subject
+                  </label>
+                  <input
+                    value={emailSubject}
+                    onChange={(e) => setEmailSubject(e.target.value)}
+                    placeholder="Order issue / Refund inquiry"
+                    className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+            )}
             {otpPreview && (
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs">
                 <span>
@@ -310,6 +435,37 @@ export const CustomerSupportPage: React.FC = () => {
               </div>
             )}
 
+            {conversationId && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-[#FAF9F6] px-3.5 py-2 text-xs">
+                <div>
+                  {ownershipState === 'HUMAN_ACTIVE' ? (
+                    <span className="font-bold text-emerald-800">
+                      Connected with Human Specialist: {activeAgentName || 'Support Agent'} (AI paused)
+                    </span>
+                  ) : ownershipState === 'HUMAN_REQUESTED' ? (
+                    <span className="font-bold text-amber-900">
+                      Waiting for Human Specialist
+                      {estimatedWaitMinutes > 0 ? ` · Est. wait ~${estimatedWaitMinutes} min` : ''} (AI paused)
+                    </span>
+                  ) : (
+                    <span className="font-medium text-slate-600">
+                      {config.organizationName} AI Assistant is active
+                    </span>
+                  )}
+                </div>
+                {ownershipState === 'AI_ACTIVE' && (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={handleRequestHumanClick}
+                    className="rounded-lg border border-slate-900 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-900 hover:bg-stone-100"
+                  >
+                    Speak with Human Agent
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="h-80 space-y-3 overflow-y-auto rounded-2xl border border-stone-200 bg-[#FAF9F6] p-4">
               {turns.map((t) => (
                 <div key={t.id} className={`flex ${t.sender === 'CUSTOMER' ? 'justify-end' : 'justify-start'}`}>
@@ -317,11 +473,21 @@ export const CustomerSupportPage: React.FC = () => {
                     className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
                       t.sender === 'CUSTOMER'
                         ? 'bg-slate-900 text-white'
+                        : t.sender === 'AGENT'
+                        ? 'border border-emerald-300 bg-emerald-50 text-emerald-950 shadow-sm'
+                        : t.sender === 'SYSTEM'
+                        ? 'border border-amber-200 bg-amber-50 text-amber-900'
                         : 'border border-stone-200 bg-white text-slate-900 shadow-sm'
                     }`}
                   >
                     <p className="text-[10px] font-bold opacity-70">
-                      {t.sender === 'CUSTOMER' ? `You (${t.channel})` : `${config.organizationName} AI`}
+                      {t.sender === 'CUSTOMER'
+                        ? `You (${t.channel})`
+                        : t.sender === 'AGENT'
+                        ? `${t.senderName || 'Human Specialist'} · Live Agent`
+                        : t.sender === 'SYSTEM'
+                        ? 'Support Queue Notice'
+                        : `${config.organizationName} AI`}
                       {t.ticketNumber ? ` · ${t.ticketNumber}` : ''}
                     </p>
                     <p className="mt-1">{t.text}</p>
@@ -371,7 +537,7 @@ export const CustomerSupportPage: React.FC = () => {
               </button>
             </form>
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

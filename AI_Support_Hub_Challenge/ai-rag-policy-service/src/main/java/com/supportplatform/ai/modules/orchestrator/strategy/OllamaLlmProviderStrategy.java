@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.LlmChatMessage;
 import com.supportplatform.ai.modules.orchestrator.dto.OrchestratorDtos.LlmGenerationResult;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -33,19 +34,33 @@ public class OllamaLlmProviderStrategy implements LlmProviderStrategy {
     private final String baseUrl;
     private final String defaultModel;
     private final long timeoutMs;
+    private final boolean enabled;
     private volatile HttpClient httpClient;
+    private volatile String cachedInstalledFallbackModel;
+    private volatile long lastTagsCheckMs;
 
+    public OllamaLlmProviderStrategy(
+            ObjectMapper objectMapper,
+            String baseUrl,
+            String defaultModel,
+            long timeoutMs) {
+        this(objectMapper, baseUrl, defaultModel, timeoutMs, true);
+    }
+
+    @Autowired
     public OllamaLlmProviderStrategy(
             ObjectMapper objectMapper,
             @Value("${platform.llm.ollama.base-url:http://localhost:11434}") String baseUrl,
             @Value("${platform.llm.ollama.default-model:llama3.1}") String defaultModel,
-            @Value("${platform.llm.ollama.timeout-ms:12000}") long timeoutMs) {
+            @Value("${platform.llm.ollama.timeout-ms:12000}") long timeoutMs,
+            @Value("${platform.llm.ollama.enabled:true}") boolean enabled) {
         this.objectMapper = objectMapper;
         String cleanUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         // Avoid Windows IPv6 [::1] stalls when Ollama binds to 127.0.0.1
         this.baseUrl = cleanUrl.replace("://localhost:", "://127.0.0.1:");
         this.defaultModel = defaultModel;
         this.timeoutMs = timeoutMs;
+        this.enabled = enabled;
     }
 
     private HttpClient getHttpClient() {
@@ -77,20 +92,36 @@ public class OllamaLlmProviderStrategy implements LlmProviderStrategy {
 
     @Override
     public boolean isConfigured() {
-        return baseUrl != null && !baseUrl.isBlank();
+        return enabled && baseUrl != null && !baseUrl.isBlank();
     }
 
     @Override
     public LlmGenerationResult generate(String modelName, List<LlmChatMessage> messages) {
-        long start = System.currentTimeMillis();
         String effectiveModel = resolveOllamaModel(modelName);
+        OllamaAttempt attempt = executeGenerate(effectiveModel, messages);
+        if (attempt.modelNotFound()) {
+            String installed = resolveInstalledModelFallback(effectiveModel);
+            if (installed != null && !installed.equalsIgnoreCase(effectiveModel)) {
+                log.info("Retrying Ollama chat with installed model [{}] instead of missing [{}]", installed, effectiveModel);
+                return executeGenerate(installed, messages).result();
+            }
+        }
+        return attempt.result();
+    }
+
+    private record OllamaAttempt(LlmGenerationResult result, boolean modelNotFound) {}
+
+    private OllamaAttempt executeGenerate(String effectiveModel, List<LlmChatMessage> messages) {
+        long start = System.currentTimeMillis();
+        boolean notFound = false;
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("model", effectiveModel);
             payload.put("stream", false);
             payload.put("keep_alive", "30m");
             payload.put("options", Map.of(
-                    "num_predict", 85,
+                    "num_predict", 72,
+                    "num_ctx", 2048,
                     "temperature", 0.25
             ));
             payload.put("messages", messages.stream()
@@ -113,42 +144,58 @@ public class OllamaLlmProviderStrategy implements LlmProviderStrategy {
                 String content = root.path("message").path("content").asText("");
                 if (!content.isBlank()) {
                     log.info("Ollama [{}] replied in {}ms", effectiveModel, latency);
-                    return LlmGenerationResult.builder()
+                    return new OllamaAttempt(LlmGenerationResult.builder()
                             .providerUsed("OLLAMA")
                             .modelUsed(effectiveModel)
                             .content(content.trim())
                             .fallbackUsed(false)
                             .latencyMs(latency)
-                            .build();
+                            .build(), false);
                 }
             }
+            notFound = response.statusCode() == 404;
             log.warn("Ollama [{}] returned HTTP {} after {}ms", effectiveModel, response.statusCode(), latency);
         } catch (Exception ex) {
             log.warn("Ollama [{}] unreachable at {} after {}ms ({}): falling back gracefully.",
                     effectiveModel, baseUrl, System.currentTimeMillis() - start, ex.getMessage());
         }
-        return LlmGenerationResult.builder()
+        return new OllamaAttempt(LlmGenerationResult.builder()
                 .providerUsed("OLLAMA")
                 .modelUsed(effectiveModel)
                 .content(null)
                 .fallbackUsed(true)
                 .latencyMs(System.currentTimeMillis() - start)
-                .build();
+                .build(), notFound);
     }
 
     @Override
     public LlmGenerationResult generateStream(
             String modelName, List<LlmChatMessage> messages, Consumer<String> onToken) {
-        long start = System.currentTimeMillis();
         String effectiveModel = resolveOllamaModel(modelName);
+        OllamaAttempt attempt = executeGenerateStream(effectiveModel, messages, onToken);
+        if (attempt.modelNotFound()) {
+            String installed = resolveInstalledModelFallback(effectiveModel);
+            if (installed != null && !installed.equalsIgnoreCase(effectiveModel)) {
+                log.info("Retrying Ollama stream with installed model [{}] instead of missing [{}]", installed, effectiveModel);
+                return executeGenerateStream(installed, messages, onToken).result();
+            }
+        }
+        return attempt.result();
+    }
+
+    private OllamaAttempt executeGenerateStream(
+            String effectiveModel, List<LlmChatMessage> messages, Consumer<String> onToken) {
+        long start = System.currentTimeMillis();
         StringBuilder fullContent = new StringBuilder();
+        boolean notFound = false;
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("model", effectiveModel);
             payload.put("stream", true);
             payload.put("keep_alive", "30m");
             payload.put("options", Map.of(
-                    "num_predict", 85,
+                    "num_predict", 72,
+                    "num_ctx", 2048,
                     "temperature", 0.25
             ));
             payload.put("messages", messages.stream()
@@ -184,27 +231,28 @@ public class OllamaLlmProviderStrategy implements LlmProviderStrategy {
                 long latency = System.currentTimeMillis() - start;
                 if (!fullContent.isEmpty()) {
                     log.info("Ollama stream [{}] completed in {}ms", effectiveModel, latency);
-                    return LlmGenerationResult.builder()
+                    return new OllamaAttempt(LlmGenerationResult.builder()
                             .providerUsed("OLLAMA")
                             .modelUsed(effectiveModel)
                             .content(fullContent.toString().trim())
                             .fallbackUsed(false)
                             .latencyMs(latency)
-                            .build();
+                            .build(), false);
                 }
             }
+            notFound = response.statusCode() == 404;
             log.warn("Ollama stream [{}] returned HTTP {}", effectiveModel, response.statusCode());
         } catch (Exception ex) {
             log.warn("Ollama stream [{}] failed after {}ms at {}: {}",
                     effectiveModel, System.currentTimeMillis() - start, baseUrl, ex.getMessage());
         }
-        return LlmGenerationResult.builder()
+        return new OllamaAttempt(LlmGenerationResult.builder()
                 .providerUsed("OLLAMA")
                 .modelUsed(effectiveModel)
                 .content(fullContent.isEmpty() ? null : fullContent.toString().trim())
                 .fallbackUsed(fullContent.isEmpty())
                 .latencyMs(System.currentTimeMillis() - start)
-                .build();
+                .build(), notFound);
     }
 
     private String resolveOllamaModel(String requested) {
@@ -219,5 +267,45 @@ public class OllamaLlmProviderStrategy implements LlmProviderStrategy {
             return defaultModel;
         }
         return trimmed;
+    }
+
+    private String resolveInstalledModelFallback(String failedModel) {
+        long now = System.currentTimeMillis();
+        if (now - lastTagsCheckMs < 60_000L && cachedInstalledFallbackModel != null) {
+            return cachedInstalledFallbackModel.equalsIgnoreCase(failedModel) ? null : cachedInstalledFallbackModel;
+        }
+        lastTagsCheckMs = now;
+        try {
+            HttpRequest tagsReq = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/api/tags"))
+                    .timeout(Duration.ofSeconds(2))
+                    .GET()
+                    .build();
+            HttpResponse<String> res = getHttpClient().send(tagsReq, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                JsonNode models = objectMapper.readTree(res.body()).path("models");
+                String preferred = null;
+                String anyModel = null;
+                if (models.isArray()) {
+                    for (JsonNode m : models) {
+                        String name = m.path("name").asText("").trim();
+                        if (name.isEmpty() || name.equalsIgnoreCase(failedModel)) continue;
+                        if (anyModel == null) anyModel = name;
+                        String lower = name.toLowerCase();
+                        if (preferred == null && !lower.contains("embed") && !lower.contains("coder")) {
+                            preferred = name;
+                        }
+                    }
+                }
+                String chosen = preferred != null ? preferred : anyModel;
+                if (chosen != null) {
+                    cachedInstalledFallbackModel = chosen;
+                    return chosen;
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("Could not query Ollama /api/tags at {}: {}", baseUrl, ex.getMessage());
+        }
+        return null;
     }
 }

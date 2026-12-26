@@ -12,6 +12,7 @@ import com.supportplatform.ai.modules.studio.AiStudioDtos.CreateKnowledgeDocRequ
 import com.supportplatform.ai.modules.studio.AiStudioDtos.CreateToolRequestDto;
 import com.supportplatform.ai.modules.studio.AiStudioDtos.KnowledgeChunkDto;
 import com.supportplatform.ai.modules.studio.AiStudioDtos.KnowledgeDocumentDto;
+import com.supportplatform.ai.modules.studio.AiStudioDtos.KnowledgeDocumentVersionDto;
 import com.supportplatform.ai.modules.studio.AiStudioDtos.OrganizationToolDto;
 import com.supportplatform.ai.modules.studio.AiStudioDtos.PublishAiConfigVersionRequestDto;
 import com.supportplatform.ai.modules.studio.AiStudioDtos.ToolExecutionSummaryDto;
@@ -20,21 +21,30 @@ import com.supportplatform.ai.modules.studio.entity.AiAgentEntity;
 import com.supportplatform.ai.modules.studio.entity.AiConfigVersionEntity;
 import com.supportplatform.ai.modules.studio.entity.KnowledgeChunkEntity;
 import com.supportplatform.ai.modules.studio.entity.KnowledgeDocumentEntity;
+import com.supportplatform.ai.modules.studio.entity.KnowledgeDocumentVersionEntity;
 import com.supportplatform.ai.modules.studio.entity.OrganizationToolEntity;
 import com.supportplatform.ai.modules.studio.repository.AiAgentRepository;
 import com.supportplatform.ai.modules.studio.repository.AiConfigVersionRepository;
 import com.supportplatform.ai.modules.studio.repository.KnowledgeChunkRepository;
 import com.supportplatform.ai.modules.studio.repository.KnowledgeDocumentRepository;
+import com.supportplatform.ai.modules.studio.repository.KnowledgeDocumentVersionRepository;
 import com.supportplatform.ai.modules.studio.repository.OrganizationToolRepository;
 import com.supportplatform.ai.modules.studio.repository.ToolExecutionRepository;
+import com.supportplatform.ai.modules.studio.service.DocumentTextExtractorService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -48,7 +58,7 @@ import java.util.UUID;
 public class AiStudioService {
 
     private static final Set<String> ALLOWED_SOURCE_TYPES = Set.of(
-            "POLICY_DOC", "FAQ", "MARKDOWN", "SOP", "URL"
+            "POLICY_DOC", "FAQ", "PRODUCT_MANUAL", "MARKDOWN", "SOP", "TXT", "URL"
     );
 
     private final AiAgentRepository agentRepository;
@@ -60,6 +70,12 @@ public class AiStudioService {
     private final AiOrchestrationService aiOrchestrationService;
     private final DocumentChunkerFactory documentChunkerFactory;
     private final HybridRrfRagRetrievalService hybridRrfRagRetrievalService;
+
+    @Autowired(required = false)
+    private KnowledgeDocumentVersionRepository documentVersionRepository;
+
+    @Autowired(required = false)
+    private DocumentTextExtractorService documentTextExtractorService;
 
     @Transactional(readOnly = true)
     public List<AiAgentSummaryDto> listAiAgents(TenantJwtPrincipal principal) {
@@ -126,6 +142,7 @@ public class AiStudioService {
                         .id(c.getId())
                         .chunkIndex(c.getChunkIndex())
                         .visibilityScope(c.getVisibilityScope())
+                        .sectionHeading(c.getSectionHeading())
                         .content(c.getContent())
                         .tokenCount(c.getTokenCount())
                         .build())
@@ -134,47 +151,262 @@ public class AiStudioService {
 
     @Transactional
     public KnowledgeDocumentDto createDocument(TenantJwtPrincipal principal, CreateKnowledgeDocRequestDto req) {
+        return createDocumentInternal(principal, req, null);
+    }
+
+    @Transactional
+    public KnowledgeDocumentDto uploadDocumentFile(
+            TenantJwtPrincipal principal,
+            MultipartFile file,
+            String titleOverride,
+            String sourceTypeOverride,
+            String visibilityScopeOverride,
+            UUID existingDocumentId) {
+        DocumentTextExtractorService extractor = documentTextExtractorService != null
+                ? documentTextExtractorService
+                : new DocumentTextExtractorService();
+        var extracted = extractor.extract(file);
+
+        String title = (titleOverride != null && !titleOverride.isBlank())
+                ? titleOverride.trim()
+                : extracted.inferredTitle();
+        String sourceType = (sourceTypeOverride != null && !sourceTypeOverride.isBlank())
+                ? sourceTypeOverride.trim().toUpperCase()
+                : "POLICY_DOC";
+        String scope = "INTERNAL_AGENT_ONLY".equalsIgnoreCase(visibilityScopeOverride)
+                ? "INTERNAL_AGENT_ONLY"
+                : "PUBLIC_CUSTOMER";
+
+        CreateKnowledgeDocRequestDto req = CreateKnowledgeDocRequestDto.builder()
+                .title(title)
+                .sourceType(sourceType)
+                .visibilityScope(scope)
+                .content(extracted.extractedText())
+                .build();
+
+        if (existingDocumentId != null) {
+            return publishDocumentNewVersion(principal, existingDocumentId, req, extracted.originalFilename());
+        }
+        return createDocumentInternal(principal, req, extracted.originalFilename());
+    }
+
+    private KnowledgeDocumentDto createDocumentInternal(
+            TenantJwtPrincipal principal,
+            CreateKnowledgeDocRequestDto req,
+            String originalFilename) {
         UUID docId = UUID.randomUUID();
         String scope = "INTERNAL_AGENT_ONLY".equalsIgnoreCase(req.getVisibilityScope())
                 ? "INTERNAL_AGENT_ONLY" : "PUBLIC_CUSTOMER";
         String rawType = req.getSourceType() != null ? req.getSourceType().trim().toUpperCase() : "POLICY_DOC";
         String sourceType = ALLOWED_SOURCE_TYPES.contains(rawType) ? rawType : "POLICY_DOC";
+        String cleanTitle = req.getTitle().trim();
+        String cleanContent = req.getContent().trim();
 
         KnowledgeDocumentEntity saved = documentRepository.save(KnowledgeDocumentEntity.builder()
                 .id(docId)
-                .title(req.getTitle().trim())
+                .title(cleanTitle)
                 .sourceType(sourceType)
                 .visibilityScope(scope)
                 .status("PUBLISHED")
                 .activeVersion(1)
+                .originalFilename(originalFilename)
+                .updatedAt(Instant.now())
                 .build());
 
-        List<ChunkDraft> chunks = documentChunkerFactory.chunkDocument(sourceType, req.getTitle().trim(), req.getContent().trim());
+        int chunkCount = replaceAndIndexChunks(principal, saved, cleanTitle, sourceType, scope, cleanContent);
+        recordDocumentVersionSnapshot(principal, saved, 1, cleanTitle, sourceType, originalFilename, cleanContent, chunkCount);
+
+        evictTenantAiCache(principal);
+        return toDocDto(saved);
+    }
+
+    @Transactional
+    public KnowledgeDocumentDto publishDocumentNewVersion(
+            TenantJwtPrincipal principal,
+            UUID docId,
+            CreateKnowledgeDocRequestDto req,
+            String originalFilename) {
+        KnowledgeDocumentEntity doc = documentRepository.findById(docId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Knowledge document not found."));
+
+        int maxVersion = documentVersionRepository != null
+                ? documentVersionRepository.findTopByDocumentIdOrderByVersionNumberDesc(docId)
+                        .map(KnowledgeDocumentVersionEntity::getVersionNumber)
+                        .orElse(doc.getActiveVersion() != null ? doc.getActiveVersion() : 1)
+                : (doc.getActiveVersion() != null ? doc.getActiveVersion() : 1);
+        int nextVersion = maxVersion + 1;
+
+        String scope = (req.getVisibilityScope() != null && !req.getVisibilityScope().isBlank())
+                ? ("INTERNAL_AGENT_ONLY".equalsIgnoreCase(req.getVisibilityScope()) ? "INTERNAL_AGENT_ONLY" : "PUBLIC_CUSTOMER")
+                : doc.getVisibilityScope();
+        String rawType = (req.getSourceType() != null && !req.getSourceType().isBlank())
+                ? req.getSourceType().trim().toUpperCase()
+                : doc.getSourceType();
+        String sourceType = ALLOWED_SOURCE_TYPES.contains(rawType) ? rawType : doc.getSourceType();
+        String cleanTitle = (req.getTitle() != null && !req.getTitle().isBlank()) ? req.getTitle().trim() : doc.getTitle();
+        String cleanContent = req.getContent().trim();
+        String effectiveFilename = originalFilename != null ? originalFilename : doc.getOriginalFilename();
+
+        doc.setTitle(cleanTitle);
+        doc.setSourceType(sourceType);
+        doc.setVisibilityScope(scope);
+        doc.setStatus("PUBLISHED");
+        doc.setActiveVersion(nextVersion);
+        doc.setOriginalFilename(effectiveFilename);
+        doc.setUpdatedAt(Instant.now());
+        KnowledgeDocumentEntity saved = documentRepository.save(doc);
+
+        int chunkCount = replaceAndIndexChunks(principal, saved, cleanTitle, sourceType, scope, cleanContent);
+        recordDocumentVersionSnapshot(principal, saved, nextVersion, cleanTitle, sourceType, effectiveFilename, cleanContent, chunkCount);
+
+        evictTenantAiCache(principal);
+        return toDocDto(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public List<KnowledgeDocumentVersionDto> listDocumentVersions(TenantJwtPrincipal principal, UUID docId) {
+        KnowledgeDocumentEntity doc = documentRepository.findById(docId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Knowledge document not found."));
+
+        if (documentVersionRepository != null) {
+            List<KnowledgeDocumentVersionEntity> versions = documentVersionRepository.findByDocumentIdOrderByVersionNumberDesc(docId);
+            if (!versions.isEmpty()) {
+                return versions.stream()
+                        .map(v -> KnowledgeDocumentVersionDto.builder()
+                                .id(v.getId())
+                                .documentId(v.getDocumentId())
+                                .versionNumber(v.getVersionNumber())
+                                .title(v.getTitle())
+                                .sourceType(v.getSourceType())
+                                .originalFilename(v.getOriginalFilename())
+                                .contentHash(v.getContentHash())
+                                .chunkCount(v.getChunkCount())
+                                .createdByName(v.getCreatedByName())
+                                .createdAtUtc(v.getCreatedAt() != null ? v.getCreatedAt().toString() : null)
+                                .build())
+                        .toList();
+            }
+        }
+        return List.of(KnowledgeDocumentVersionDto.builder()
+                .id(doc.getId())
+                .documentId(doc.getId())
+                .versionNumber(doc.getActiveVersion() != null ? doc.getActiveVersion() : 1)
+                .title(doc.getTitle())
+                .sourceType(doc.getSourceType())
+                .originalFilename(doc.getOriginalFilename())
+                .contentHash("legacy")
+                .chunkCount((int) chunkRepository.countByDocumentId(doc.getId()))
+                .createdByName("System")
+                .createdAtUtc(doc.getCreatedAt() != null ? doc.getCreatedAt().toString() : null)
+                .build());
+    }
+
+    @Transactional
+    public KnowledgeDocumentDto rollbackDocumentVersion(
+            TenantJwtPrincipal principal, UUID docId, int targetVersionNumber) {
+        if (documentVersionRepository == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Document versioning repository unavailable.");
+        }
+        KnowledgeDocumentEntity doc = documentRepository.findById(docId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Knowledge document not found."));
+        KnowledgeDocumentVersionEntity target = documentVersionRepository
+                .findByDocumentIdAndVersionNumber(docId, targetVersionNumber)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Document version v" + targetVersionNumber + " not found."));
+
+        doc.setTitle(target.getTitle());
+        doc.setSourceType(target.getSourceType());
+        doc.setOriginalFilename(target.getOriginalFilename());
+        doc.setActiveVersion(target.getVersionNumber());
+        doc.setStatus("PUBLISHED");
+        doc.setUpdatedAt(Instant.now());
+        KnowledgeDocumentEntity saved = documentRepository.save(doc);
+
+        replaceAndIndexChunks(
+                principal,
+                saved,
+                target.getTitle(),
+                target.getSourceType(),
+                doc.getVisibilityScope(),
+                target.getContentText());
+
+        evictTenantAiCache(principal);
+        return toDocDto(saved);
+    }
+
+    private int replaceAndIndexChunks(
+            TenantJwtPrincipal principal,
+            KnowledgeDocumentEntity doc,
+            String title,
+            String sourceType,
+            String scope,
+            String content) {
+        List<KnowledgeChunkEntity> existing = chunkRepository.findByDocumentIdOrderByChunkIndexAsc(doc.getId());
+        if (!existing.isEmpty()) {
+            chunkRepository.deleteAll(existing);
+            chunkRepository.flush();
+        }
+        List<ChunkDraft> chunks = documentChunkerFactory.chunkDocument(sourceType, title, content);
         String tenantSchema = resolveTenantSchema(principal);
         List<KnowledgeChunkEntity> savedChunks = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {
             ChunkDraft draft = chunks.get(i);
-            KnowledgeChunkEntity chunkEntity = chunkRepository.save(KnowledgeChunkEntity.builder()
+            savedChunks.add(chunkRepository.save(KnowledgeChunkEntity.builder()
                     .id(UUID.randomUUID())
-                    .documentId(docId)
+                    .documentId(doc.getId())
                     .chunkIndex(i + 1)
                     .visibilityScope(scope)
                     .sectionHeading(draft.sectionHeading())
                     .content(draft.content())
                     .tokenCount(draft.estimatedTokens())
-                    .build());
-            savedChunks.add(chunkEntity);
+                    .build()));
         }
         chunkRepository.flush();
         for (KnowledgeChunkEntity chunkEntity : savedChunks) {
-            String textToEmbed = (req.getTitle().trim() + " "
+            String textToEmbed = (title + " "
                     + (chunkEntity.getSectionHeading() != null ? chunkEntity.getSectionHeading() : "")
                     + "\n" + chunkEntity.getContent()).trim();
             hybridRrfRagRetrievalService.indexChunkEmbedding(tenantSchema, chunkEntity.getId(), textToEmbed);
         }
+        return savedChunks.size();
+    }
 
-        evictTenantAiCache(principal);
-        return toDocDto(saved);
+    private void recordDocumentVersionSnapshot(
+            TenantJwtPrincipal principal,
+            KnowledgeDocumentEntity doc,
+            int versionNumber,
+            String title,
+            String sourceType,
+            String originalFilename,
+            String contentText,
+            int chunkCount) {
+        if (documentVersionRepository == null) {
+            return;
+        }
+        String actorName = (principal != null && principal.getFullName() != null && !principal.getFullName().isBlank())
+                ? principal.getFullName()
+                : (principal != null && principal.getEmail() != null ? principal.getEmail() : "Admin");
+        documentVersionRepository.save(KnowledgeDocumentVersionEntity.builder()
+                .id(UUID.randomUUID())
+                .documentId(doc.getId())
+                .versionNumber(versionNumber)
+                .title(title)
+                .sourceType(sourceType)
+                .originalFilename(originalFilename)
+                .contentText(contentText)
+                .contentHash(sha256Hex(contentText))
+                .chunkCount(chunkCount)
+                .createdByName(actorName)
+                .build());
+    }
+
+    private String sha256Hex(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest((text != null ? text : "").getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            return "hash_unavailable";
+        }
     }
 
     @Transactional
@@ -348,8 +580,10 @@ public class AiStudioService {
                 .visibilityScope(d.getVisibilityScope())
                 .status(d.getStatus())
                 .activeVersion(d.getActiveVersion())
+                .originalFilename(d.getOriginalFilename())
                 .chunkCount((int) chunkRepository.countByDocumentId(d.getId()))
                 .createdAtUtc(d.getCreatedAt() != null ? d.getCreatedAt().toString() : null)
+                .updatedAtUtc(d.getUpdatedAt() != null ? d.getUpdatedAt().toString() : null)
                 .build();
     }
 

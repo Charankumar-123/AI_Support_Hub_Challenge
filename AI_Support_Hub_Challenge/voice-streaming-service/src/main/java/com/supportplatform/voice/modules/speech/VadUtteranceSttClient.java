@@ -15,7 +15,7 @@ import java.util.function.Supplier;
  * RMS energy-based Voice Activity Detection (VAD) PCM16-to-WAV adapter for
  * REST-based Indic STT
  * providers (AI4BHARAT_LOCAL, BHASHINI, SARVAM). Buffers speech frames until
- * ~700ms of trailing
+ * ~1350ms of trailing
  * silence, wraps them in a 16kHz mono WAV header, and dispatches transcription
  * asynchronously.
  */
@@ -23,16 +23,17 @@ import java.util.function.Supplier;
 public class VadUtteranceSttClient implements LiveSttSession {
 
     private static final int SAMPLE_RATE = 16000;
-    private static final double SPEECH_RMS_THRESHOLD = 360.0;
-    private static final int MIN_CONSECUTIVE_SPEECH_FRAMES = 2;
+    private static final double SPEECH_RMS_THRESHOLD = 520.0;
+    private static final int MIN_CONSECUTIVE_SPEECH_FRAMES = 3;
     private static final int PRE_ROLL_MAX_FRAMES = 4; // ~300ms circular pre-roll so opening syllables are never clipped
-    private static final long SILENCE_COMMIT_MS = 750L;
-    private static final int MIN_SPEECH_BYTES = 14_000; // ~0.43s at 16kHz 16-bit mono
+    private static final long DEFAULT_SILENCE_COMMIT_MS = 1350L;
+    private static final int MIN_SPEECH_BYTES = 22_000; // ~0.69s at 16kHz 16-bit mono
     private static final int MAX_BUFFER_BYTES = 640_000; // ~20s safety cap
 
     private final SttProviderFactory sttProviderFactory;
     private final Supplier<String> languageSupplier;
     private final Consumer<String> onFinalUtterance;
+    private final long silenceCommitMs;
     private final ByteArrayOutputStream speechBuffer = new ByteArrayOutputStream();
     private final Deque<byte[]> preRollRing = new ArrayDeque<>(PRE_ROLL_MAX_FRAMES);
     private final Object bufferLock = new Object();
@@ -46,9 +47,18 @@ public class VadUtteranceSttClient implements LiveSttSession {
             SttProviderFactory sttProviderFactory,
             Supplier<String> languageSupplier,
             Consumer<String> onFinalUtterance) {
+        this(sttProviderFactory, languageSupplier, onFinalUtterance, DEFAULT_SILENCE_COMMIT_MS);
+    }
+
+    VadUtteranceSttClient(
+            SttProviderFactory sttProviderFactory,
+            Supplier<String> languageSupplier,
+            Consumer<String> onFinalUtterance,
+            long silenceCommitMs) {
         this.sttProviderFactory = sttProviderFactory;
         this.languageSupplier = languageSupplier;
         this.onFinalUtterance = onFinalUtterance;
+        this.silenceCommitMs = Math.max(100L, silenceCommitMs);
     }
 
     @Override
@@ -88,12 +98,13 @@ public class VadUtteranceSttClient implements LiveSttSession {
                 if (speechBuffer.size() < MAX_BUFFER_BYTES) {
                     speechBuffer.write(pcm16Bytes, 0, pcm16Bytes.length);
                 }
-                if (now - lastSpeechAtMs >= SILENCE_COMMIT_MS) {
+                if (now - lastSpeechAtMs >= silenceCommitMs) {
                     speaking = false;
                     if (speechBuffer.size() >= MIN_SPEECH_BYTES) {
                         readyToTranscribe = speechBuffer.toByteArray();
                     }
                     speechBuffer.reset();
+                    preRollRing.clear();
                 }
             } else {
                 consecutiveSpeechFrames = 0;
@@ -137,11 +148,20 @@ public class VadUtteranceSttClient implements LiveSttSession {
     }
 
     @Override
+    public void resetTurnBuffer() {
+        synchronized (bufferLock) {
+            speaking = false;
+            consecutiveSpeechFrames = 0;
+            lastSpeechAtMs = 0L;
+            speechBuffer.reset();
+            preRollRing.clear();
+        }
+    }
+
+    @Override
     public void close() {
         open = false;
-        synchronized (bufferLock) {
-            speechBuffer.reset();
-        }
+        resetTurnBuffer();
     }
 
     private double computeRms(byte[] pcm16) {

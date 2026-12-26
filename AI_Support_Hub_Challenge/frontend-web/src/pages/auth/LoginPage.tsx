@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, ArrowRight, Building2, KeyRound, Loader2, Shield } from 'lucide-react';
 import { authApi } from '../../services/apiClient';
 import { useAuthSession } from '../../store/authSession';
+import { getDashboardPathForSession } from '../../utils/roleRouting';
 
 type LoginMode = 'TENANT' | 'PLATFORM';
 
@@ -25,11 +26,11 @@ export const LoginPage: React.FC = () => {
       if (mode === 'PLATFORM') {
         const res = await authApi.platformLogin(email, password);
         saveSession(res.data);
-        navigate('/platform');
+        navigate(getDashboardPathForSession(res.data));
       } else {
         const res = await authApi.login(tenantKey, email, password);
         saveSession(res.data);
-        navigate('/dashboard');
+        navigate(getDashboardPathForSession(res.data));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');

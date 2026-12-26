@@ -42,6 +42,9 @@ public class IntegrationMappingEntity {
     @Column(name = "endpoint_or_action", nullable = false, length = 255)
     private String endpointOrAction;
 
+    @Column(name = "http_method", nullable = false, length = 16)
+    private String httpMethod;
+
     @Column(name = "request_transform_template", columnDefinition = "TEXT")
     private String requestTransformTemplate;
 

@@ -98,6 +98,25 @@ public class AiStudioDtos {
         private String status;
         private Integer activeVersion;
         private Integer chunkCount;
+        private String originalFilename;
+        private String createdAtUtc;
+        private String updatedAtUtc;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class KnowledgeDocumentVersionDto {
+        private UUID id;
+        private UUID documentId;
+        private Integer versionNumber;
+        private String title;
+        private String sourceType;
+        private String originalFilename;
+        private String contentHash;
+        private Integer chunkCount;
+        private String createdByName;
         private String createdAtUtc;
     }
 
@@ -109,6 +128,7 @@ public class AiStudioDtos {
         private UUID id;
         private Integer chunkIndex;
         private String visibilityScope;
+        private String sectionHeading;
         private String content;
         private Integer tokenCount;
     }

@@ -38,6 +38,10 @@ class SpeechProviderFactoryTest {
         assertThat(factory.resolveForLanguage("kn-IN").providerName()).isEqualTo("SARVAM");
         assertThat(factory.resolveFailover("SARVAM", "kn-IN")).isPresent()
                 .get().extracting(SpeechToTextStrategy::providerName).isEqualTo("BHASHINI");
+
+        SttProviderFactory deepgramOnlyIndicTest = new SttProviderFactory(
+                List.of(deepgram, mockStt("AI4BHARAT_LOCAL", false)), "AUTO", "AI4BHARAT_LOCAL");
+        assertThat(deepgramOnlyIndicTest.resolveFailover("AI4BHARAT_LOCAL", "te-IN")).isEmpty();
     }
 
     @Test

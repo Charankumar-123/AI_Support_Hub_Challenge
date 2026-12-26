@@ -44,8 +44,20 @@ public class ConversationEntity {
     @Column(name = "assigned_agent_id")
     private UUID assignedAgentId;
 
+    @Column(name = "ownership_state", nullable = false, length = 32)
+    private String ownershipState;
+
+    @Column(name = "queued_for_human_at")
+    private Instant queuedForHumanAt;
+
     @Column(name = "summary", columnDefinition = "TEXT")
     private String summary;
+
+    @Column(name = "title", length = 255)
+    private String title;
+
+    @Column(name = "last_message_preview", length = 500)
+    private String lastMessagePreview;
 
     @Column(name = "detected_intent", length = 80)
     private String detectedIntent;
@@ -79,6 +91,7 @@ public class ConversationEntity {
     protected void onCreate() {
         Instant now = Instant.now();
         if (aiHandled == null) aiHandled = true;
+        if (ownershipState == null || ownershipState.isBlank()) ownershipState = "AI_ACTIVE";
         if (sentiment == null) sentiment = "NEUTRAL";
         if (resolutionType == null) resolutionType = "OPEN";
         if (durationSeconds == null) durationSeconds = 0;

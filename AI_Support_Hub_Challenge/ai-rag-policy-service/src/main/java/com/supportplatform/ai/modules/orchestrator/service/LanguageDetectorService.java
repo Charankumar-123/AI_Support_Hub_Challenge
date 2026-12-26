@@ -30,6 +30,13 @@ public class LanguageDetectorService {
         if (explicitSwitch != null) {
             return explicitSwitch;
         }
+        // When the caller explicitly locked a non-English language (e.g. te-IN), never let stray STT
+        // script leaks (e.g. Devanagari/Kannada phonetic characters) flip the conversation language.
+        if (requestedLanguage != null && !requestedLanguage.isBlank()
+                && !"auto".equalsIgnoreCase(requestedLanguage.trim())
+                && isNonEnglish(requestedLanguage)) {
+            return normalizeCode(requestedLanguage);
+        }
         String scriptDetected = detectUnicodeScript(customerMessage);
         if (scriptDetected != null) {
             return scriptDetected;

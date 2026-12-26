@@ -8,5 +8,6 @@ package com.supportplatform.voice.modules.speech;
 public interface LiveSttSession {
     boolean isOpen();
     void sendPcmAudio(byte[] pcm16Bytes);
+    default void resetTurnBuffer() {}
     void close();
 }

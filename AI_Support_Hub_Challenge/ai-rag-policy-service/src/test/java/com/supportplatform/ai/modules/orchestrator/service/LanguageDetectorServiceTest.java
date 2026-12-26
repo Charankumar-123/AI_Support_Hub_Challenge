@@ -25,6 +25,9 @@ class LanguageDetectorServiceTest {
         assertThat(detector.resolveEffectiveLanguage("en", "നമസ്കാരം", "en")).isEqualTo("ml-IN");
         assertThat(detector.resolveEffectiveLanguage("en", "Can we speak in Tamil please?", "en")).isEqualTo("ta-IN");
         assertThat(detector.resolveEffectiveLanguage("ta-IN", "Please switch to English", "en")).isEqualTo("en");
+        // Locked Indic call language must not flip to Hindi/Kannada on stray STT script leakage
+        assertThat(detector.resolveEffectiveLanguage("te-IN", "तिज़ों ने मातलाडचां", "en")).isEqualTo("te-IN");
+        assertThat(detector.resolveEffectiveLanguage("te-IN", "ಸಿರಿ ಸುರು", "en")).isEqualTo("te-IN");
     }
 
     @Test

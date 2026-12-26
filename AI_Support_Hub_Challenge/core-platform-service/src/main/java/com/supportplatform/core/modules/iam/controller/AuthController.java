@@ -11,6 +11,8 @@ import com.supportplatform.core.modules.iam.dto.request.TenantLoginRequestDto;
 import com.supportplatform.core.modules.iam.dto.response.AuthSessionResponseDto;
 import com.supportplatform.core.modules.iam.service.AuthService;
 import com.supportplatform.core.modules.iam.service.AuthService.IssuedAuthSession;
+import com.supportplatform.core.modules.platformops.dto.PlatformOrganizationDtos.AcceptInviteRequestDto;
+import com.supportplatform.core.modules.platformops.service.TenantAdminInvitationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -34,6 +36,7 @@ public class AuthController {
 
     private final AuthService authService;
     private final AuthCookieService authCookieService;
+    private final TenantAdminInvitationService invitationService;
 
     @PostMapping("/platform/login")
     public ResponseEntity<APIResponse<AuthSessionResponseDto>> platformLogin(
@@ -53,6 +56,16 @@ public class AuthController {
         attachCookies(httpResponse, issued);
         return ResponseEntity.ok(Response.ok(new ApiSuccess<>(
                 "Logged in successfully.", HttpStatus.OK, issued.sessionDto())));
+    }
+
+    @PostMapping("/accept-invite")
+    public ResponseEntity<APIResponse<AuthSessionResponseDto>> acceptTenantAdminInvite(
+            @Valid @RequestBody AcceptInviteRequestDto request,
+            HttpServletResponse httpResponse) {
+        IssuedAuthSession issued = invitationService.acceptInvitation(request);
+        attachCookies(httpResponse, issued);
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>(
+                "Tenant Admin invitation accepted and workspace activated.", HttpStatus.OK, issued.sessionDto())));
     }
 
     @PostMapping("/refresh")

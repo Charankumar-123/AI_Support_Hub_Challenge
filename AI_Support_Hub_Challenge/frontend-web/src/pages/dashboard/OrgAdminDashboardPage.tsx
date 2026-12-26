@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
+import { AgentPresenceBar } from '../../components/workspace/AgentPresenceBar';
 import {
   Bot,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   Inbox,
   LayoutDashboard,
   Loader2,
+  Lock,
   MessageSquareText,
   Plug,
   ShieldAlert,
@@ -17,6 +19,12 @@ import { workspaceApi } from '../../services/apiClient';
 import { useAuthSession } from '../../store/authSession';
 import type { WorkspaceOverviewResponseDto } from '../../types/api';
 import { formatCredits, formatUtcToLocal } from '../../utils/dateAndFormat';
+import {
+  canAccessWorkspaceMode,
+  getDashboardPathForSession,
+  getWorkspaceLabelForMode,
+  type WorkspaceRoleMode,
+} from '../../utils/roleRouting';
 import { WorkspaceAiKnowledgeTab } from './WorkspaceAiKnowledgeTab';
 import { WorkspaceApprovalsTab } from './WorkspaceApprovalsTab';
 import { WorkspaceConversationsTab } from './WorkspaceConversationsTab';
@@ -26,7 +34,11 @@ import { WorkspaceTicketsTab } from './WorkspaceTicketsTab';
 
 type WorkspaceTabId = 'overview' | 'conversations' | 'tickets' | 'approvals' | 'ai_kb' | 'integrations' | 'org_staff';
 
-export const OrgAdminDashboardPage: React.FC = () => {
+interface OrgWorkspaceProps {
+  workspaceMode?: WorkspaceRoleMode;
+}
+
+export const OrgAdminDashboardPage: React.FC<OrgWorkspaceProps> = ({ workspaceMode = 'ADMIN' }) => {
   const { session, hydrated, hasFunctionality, hasAnyFunctionality } = useAuthSession();
   const [overview, setOverview] = useState<WorkspaceOverviewResponseDto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -34,6 +46,8 @@ export const OrgAdminDashboardPage: React.FC = () => {
 
   const sessionUserId = session?.userId;
   const sessionScope = session?.userScope;
+  const hasRoleAccess = canAccessWorkspaceMode(session, workspaceMode);
+  const roleMeta = getWorkspaceLabelForMode(workspaceMode);
 
   useEffect(() => {
     if (!sessionUserId || sessionScope !== 'TENANT') return;
@@ -60,30 +74,41 @@ export const OrgAdminDashboardPage: React.FC = () => {
   const availableTabs = useMemo(() => {
     const tabs: { id: WorkspaceTabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [];
     if (hasAnyFunctionality(['ORG_OVERVIEW_VIEW', 'BILLING_WALLET_VIEW'])) {
-      tabs.push({ id: 'overview', label: 'Overview & Wallet', icon: LayoutDashboard });
+      tabs.push({ id: 'overview', label: 'Overview', icon: LayoutDashboard });
     }
-    if (hasAnyFunctionality(['ORG_OVERVIEW_VIEW', 'TICKET_QUEUE_VIEW', 'TICKET_WORK_ASSIGNED'])) {
-      tabs.push({ id: 'conversations', label: 'Conversations & AI', icon: MessageSquareText });
+    if (hasAnyFunctionality(['TENANT_USER_VIEW', 'TENANT_USER_MANAGE', 'DEPT_TEAM_MANAGE', 'SLA_POLICY_MANAGE', 'AUDIT_LOG_VIEW'])) {
+      tabs.push({ id: 'org_staff', label: 'Team Management & Settings', icon: Users });
     }
     if (hasAnyFunctionality(['TICKET_QUEUE_VIEW', 'TICKET_WORK_ASSIGNED'])) {
-      tabs.push({ id: 'tickets', label: 'Action Tickets', icon: Inbox });
+      tabs.push({ id: 'tickets', label: 'Ticket Management', icon: Inbox });
+    }
+    if (hasAnyFunctionality(['ORG_OVERVIEW_VIEW', 'TICKET_QUEUE_VIEW', 'TICKET_WORK_ASSIGNED'])) {
+      tabs.push({ id: 'conversations', label: 'Conversations', icon: MessageSquareText });
     }
     if (hasFunctionality('APPROVAL_QUEUE_MANAGE')) {
       tabs.push({ id: 'approvals', label: 'Supervisor Approvals', icon: ShieldAlert });
     }
     if (hasAnyFunctionality(['AI_CONFIG_VIEW', 'AI_CONFIG_MANAGE', 'TOOL_POLICY_MANAGE', 'KB_DOCUMENT_VIEW', 'KB_DOCUMENT_MANAGE'])) {
-      tabs.push({ id: 'ai_kb', label: 'AI Studio & Knowledge', icon: Bot });
+      tabs.push({ id: 'ai_kb', label: 'Knowledge Base & AI', icon: Bot });
     }
     if (hasAnyFunctionality(['INTEGRATION_VIEW', 'INTEGRATION_MANAGE', 'ORG_SETTINGS_MANAGE'])) {
-      tabs.push({ id: 'integrations', label: 'Integrations & Channels', icon: Plug });
-    }
-    if (hasAnyFunctionality(['TENANT_USER_VIEW', 'TENANT_USER_MANAGE', 'DEPT_TEAM_MANAGE', 'SLA_POLICY_MANAGE', 'AUDIT_LOG_VIEW'])) {
-      tabs.push({ id: 'org_staff', label: 'Staff, Teams & Audit', icon: Users });
+      tabs.push({ id: 'integrations', label: 'Channels & Integrations', icon: Plug });
     }
     return tabs;
   }, [session, hasFunctionality, hasAnyFunctionality]);
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTabId>('overview');
+  const defaultTabForMode: WorkspaceTabId =
+    workspaceMode === 'AGENT'
+      ? 'conversations'
+      : workspaceMode === 'SUPERVISOR'
+        ? 'approvals'
+        : workspaceMode === 'MANAGER'
+          ? 'tickets'
+          : 'overview';
+  const [activeTab, setActiveTab] = useState<WorkspaceTabId>(defaultTabForMode);
+  useEffect(() => {
+    setActiveTab(defaultTabForMode);
+  }, [workspaceMode]);
   const effectiveTab = availableTabs.some((t) => t.id === activeTab)
     ? activeTab
     : availableTabs[0]?.id ?? 'overview';
@@ -101,6 +126,31 @@ export const OrgAdminDashboardPage: React.FC = () => {
 
   if (!session) return <Navigate to="/login" replace />;
   if (session.userScope === 'PLATFORM') return <Navigate to="/platform" replace />;
+  if (!hasRoleAccess) {
+    const allowedPath = getDashboardPathForSession(session);
+    return (
+      <div className="mx-auto max-w-lg px-4 py-16">
+        <div className="rounded-2xl border border-amber-200 bg-white p-8 text-center shadow-sm">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-amber-100 text-amber-900">
+            <Lock className="h-5 w-5" />
+          </div>
+          <h1 className="mt-4 font-['Plus_Jakarta_Sans'] text-lg font-bold text-slate-900">
+            Insufficient Role Privileges
+          </h1>
+          <p className="mt-2 text-xs text-slate-600">
+            Your role (<strong>{session.roles[0]}</strong>) is not authorized for the{' '}
+            <strong>{roleMeta.title}</strong>.
+          </p>
+          <Link
+            to={allowedPath}
+            className="mt-5 inline-flex items-center justify-center rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            Go to Your Assigned Dashboard
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -141,10 +191,10 @@ export const OrgAdminDashboardPage: React.FC = () => {
             </span>
           </div>
           <h1 className="mt-2 font-['Plus_Jakarta_Sans'] text-xl font-extrabold text-slate-900 sm:text-2xl">
-            {overview.organizationName} Workspace
+            {overview.organizationName} · {roleMeta.title}
           </h1>
           <p className="mt-0.5 text-xs text-slate-600">
-            Signed in as <strong className="text-slate-900">{session.fullName}</strong> ({session.email}) · Plan:{' '}
+            {roleMeta.subtitle} · Signed in as <strong className="text-slate-900">{session.fullName}</strong> ({session.email}) · Plan:{' '}
             <strong>{overview.planCode}</strong> ({overview.billingCycle})
           </p>
         </div>
@@ -159,6 +209,8 @@ export const OrgAdminDashboardPage: React.FC = () => {
           </Link>
         </div>
       </div>
+
+      <AgentPresenceBar onOpenTakeoverQueue={() => setActiveTab('conversations')} />
 
       {/* Functionality-Gated Sidebar + Active Panel */}
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">

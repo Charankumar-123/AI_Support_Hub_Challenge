@@ -35,6 +35,7 @@ public class IntegrationStudioDtos {
         private String transportMode;
         private String sdkKeyId;
         private String healthStatus;
+        private String baseUrl;
         private int mappingCount;
         private String updatedAtUtc;
     }
@@ -52,6 +53,7 @@ public class IntegrationStudioDtos {
         private String authStrategy;
         @NotBlank
         private String transportMode;
+        private String baseUrl;
     }
 
     @Data
@@ -65,6 +67,7 @@ public class IntegrationStudioDtos {
         private String executionMode;
         private String authStrategy;
         private String endpointOrAction;
+        private String httpMethod;
         private String requestTransformTemplate;
         private String responseTransformTemplate;
         private String createdAtUtc;
@@ -83,6 +86,7 @@ public class IntegrationStudioDtos {
         private String authStrategy;
         @NotBlank
         private String endpointOrAction;
+        private String httpMethod;
         private String requestTransformTemplate;
         private String responseTransformTemplate;
     }

@@ -35,10 +35,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(
                                 "/api/v1/public/**",
+                                "/api/v1/conversations/**",
+                                "/api/v1/attachments/**",
+                                "/ws/**",
                                 "/api/v1/internal/**",
                                 "/api/v1/billing/internal/**",
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/platform/login",
+                                "/api/v1/auth/accept-invite",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/logout",
                                 "/actuator/**"

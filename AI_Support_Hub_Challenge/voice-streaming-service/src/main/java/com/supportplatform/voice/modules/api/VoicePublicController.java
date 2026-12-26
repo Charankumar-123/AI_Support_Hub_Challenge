@@ -154,6 +154,46 @@ public class VoicePublicController {
         return ResponseEntity.ok(twiml);
     }
 
+    /**
+     * Global & Tenant Exotel PSTN Voicebot Webhook:
+     * Returns dynamic Exotel WebSocket URL `/ws/voice/exotel/{tenantKey}` for Indian mobile PSTN calling.
+     */
+    @GetMapping("/exotel/incoming")
+    @PostMapping("/exotel/incoming")
+    public ResponseEntity<Map<String, Object>> handleGlobalExotelIncomingCall(
+            @RequestParam(value = "To", required = false) String dialedTo,
+            @RequestParam(value = "CallTo", required = false) String callTo) {
+        String targetNumber = (dialedTo != null && !dialedTo.isBlank()) ? dialedTo : callTo;
+        if (targetNumber == null || targetNumber.isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("error", "Missing To/CallTo phone number parameter."));
+        }
+        var tenantOpt = stateMachine.resolveTenantKeyByPhoneNumber(targetNumber);
+        if (tenantOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(Map.of("error", "Phone number not assigned to any organization."));
+        }
+        return buildExotelWsResponse(tenantOpt.get());
+    }
+
+    @GetMapping("/exotel/{tenantKey}/incoming")
+    @PostMapping("/exotel/{tenantKey}/incoming")
+    public ResponseEntity<Map<String, Object>> handleTenantExotelIncomingCall(@PathVariable String tenantKey) {
+        return buildExotelWsResponse(tenantKey);
+    }
+
+    private ResponseEntity<Map<String, Object>> buildExotelWsResponse(String tenantKey) {
+        String safeTenant = tenantKey.replaceAll("[^a-zA-Z0-9_-]", "");
+        String wsBase = publicWsBaseUrl.endsWith("/")
+                ? publicWsBaseUrl.substring(0, publicWsBaseUrl.length() - 1) : publicWsBaseUrl;
+        String wssUrl = wsBase + "/ws/voice/exotel/" + safeTenant;
+        return ResponseEntity.ok(Map.of(
+                "url", wssUrl,
+                "ws_url", wssUrl,
+                "tenantKey", safeTenant,
+                "transport", "EXOTEL"));
+    }
+
     @Data
     public static class EndWebVoiceCallRequestDto {
         @NotBlank(message = "callSessionId is required.")

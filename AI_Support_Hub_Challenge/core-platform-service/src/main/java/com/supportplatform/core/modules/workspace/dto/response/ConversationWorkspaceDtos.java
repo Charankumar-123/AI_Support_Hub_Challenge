@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class ConversationWorkspaceDtos {
@@ -34,6 +35,8 @@ public class ConversationWorkspaceDtos {
         private String channelType;
         private String status;
         private boolean aiHandled;
+        private String ownershipState;
+        private UUID assignedAgentId;
         private String summary;
         private String detectedIntent;
         private String sentiment;
@@ -57,6 +60,8 @@ public class ConversationWorkspaceDtos {
         private String senderName;
         private String channelType;
         private String content;
+        private List<Map<String, Object>> sources;
+        private Double confidenceScore;
         private String createdAtUtc;
     }
 

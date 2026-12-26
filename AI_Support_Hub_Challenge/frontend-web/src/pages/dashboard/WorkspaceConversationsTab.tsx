@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ConversationTakeoverControls,
+  IncomingTakeoverQueuePanel,
+} from '../../components/workspace/LiveTakeoverConsole';
+import {
   Bot,
   CheckCircle2,
   Clock,
@@ -26,6 +30,7 @@ const CHANNEL_FILTERS = [
   { id: 'WEB_TEXT_CHAT', label: 'Text Chat' },
   { id: 'WHATSAPP', label: 'WhatsApp' },
   { id: 'EMAIL', label: 'Email' },
+  { id: 'MOBILE_SDK', label: 'Mobile SDK' },
 ];
 
 const RESOLUTION_FILTERS = [
@@ -134,6 +139,28 @@ export const WorkspaceConversationsTab: React.FC = () => {
     };
   }, [selectedId]);
 
+  useEffect(() => {
+    if (!selectedId || !detail) return;
+    const ow = detail.conversation.ownershipState;
+    if (ow !== 'HUMAN_REQUESTED' && ow !== 'HUMAN_ACTIVE' && detail.conversation.aiHandled) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      conversationWorkspaceApi
+        .getDetail(selectedId)
+        .then((res) => setDetail(res.data))
+        .catch(() => {});
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [selectedId, detail?.conversation.ownershipState, detail?.conversation.aiHandled]);
+
+  const reloadDetail = async (convId: string) => {
+    const res = await conversationWorkspaceApi.getDetail(convId);
+    setDetail(res.data);
+    setItems((prev) => prev.map((c) => (c.id === convId ? res.data.conversation : c)));
+    await fetchList(true);
+  };
+
   const handleRefreshSummary = async () => {
     if (!selectedId) return;
     setSummarizing(true);
@@ -150,6 +177,8 @@ export const WorkspaceConversationsTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <IncomingTakeoverQueuePanel onSelectConversation={(convId) => setSelectedId(convId)} />
+
       {/* Filter Header */}
       <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -290,6 +319,15 @@ export const WorkspaceConversationsTab: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-4">
+              {/* Phase 2 Live Human Takeover Controls */}
+              <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
+                <ConversationTakeoverControls
+                  conversationId={detail.conversation.id}
+                  channelType={detail.conversation.channelType}
+                  onUpdated={() => reloadDetail(detail.conversation.id)}
+                />
+              </div>
+
               {/* Executive AI Summary Card */}
               <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -404,6 +442,24 @@ export const WorkspaceConversationsTab: React.FC = () => {
                             <span>{formatUtcToLocal(m.createdAtUtc)}</span>
                           </div>
                           <p className="whitespace-pre-wrap">{m.content}</p>
+                          {!isCustomer && ((m.sources && m.sources.length > 0) || m.confidenceScore != null) && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-stone-200 pt-1.5 text-[10px]">
+                              {m.sources?.map((src, sIdx) => (
+                                <span
+                                  key={`${src.documentId || src.title}-${sIdx}`}
+                                  className="rounded border border-stone-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700"
+                                >
+                                  Source: {src.title}
+                                  {src.versionNumber ? ` v${src.versionNumber}` : ''}
+                                </span>
+                              ))}
+                              {m.confidenceScore != null && (
+                                <span className="ml-auto font-mono font-semibold text-slate-500">
+                                  Confidence: {Math.round(m.confidenceScore * 100)}%
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

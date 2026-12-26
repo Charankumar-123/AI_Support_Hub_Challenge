@@ -76,9 +76,13 @@ public class OmnichannelDtos {
         private UUID customerId;
         private UUID ticketId;
         private String ticketNumber;
+        private String trackingToken;
         private UUID approvalRequestId;
         private String channelType;
         private String conversationState; // AI_ACTIVE, AWAITING_VERIFICATION, AWAITING_CONFIRMATION, AWAITING_HUMAN_APPROVAL, HUMAN_TAKEOVER
+        private String ownershipState; // AI_ACTIVE, HUMAN_REQUESTED, HUMAN_ACTIVE, COMPLETED
+        private String activeAgentName;
+        private Integer estimatedWaitMinutes;
         private String verificationLevel; // UNVERIFIED, SESSION_VERIFIED, OTP_VERIFIED, EMAIL_VERIFIED
         private String replyText;
         private String voiceTtsPrompt;
@@ -127,5 +131,17 @@ public class OmnichannelDtos {
         private String rollingSummary;
         private Boolean actionTriggered;
         private Boolean requiresHumanInvolvement;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class FinalizeVoiceCallRequestDto {
+        private String conversationId;
+        private String senderHandle;
+        private String senderName;
+        private Long connectedSeconds;
+        private String language;
     }
 }

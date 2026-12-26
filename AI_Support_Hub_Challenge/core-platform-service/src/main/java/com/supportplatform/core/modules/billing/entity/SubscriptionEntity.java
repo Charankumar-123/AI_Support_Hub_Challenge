@@ -39,8 +39,31 @@ public class SubscriptionEntity extends CommonAuditEntity {
     @Column(name = "included_monthly_credits", nullable = false)
     private Long includedMonthlyCredits;
 
+    @Column(name = "ai_monthly_limit_credits", nullable = false)
+    private Long aiMonthlyLimitCredits;
+
     @Column(name = "max_agent_seats", nullable = false)
     private Integer maxAgentSeats;
+
+    @Column(name = "monthly_conversation_limit", nullable = false)
+    @Builder.Default
+    private Long monthlyConversationLimit = 1000L;
+
+    @Column(name = "monthly_voice_minutes_limit", nullable = false)
+    @Builder.Default
+    private Integer monthlyVoiceMinutesLimit = 500;
+
+    @Column(name = "monthly_whatsapp_limit", nullable = false)
+    @Builder.Default
+    private Long monthlyWhatsappLimit = 5000L;
+
+    @Column(name = "monthly_email_limit", nullable = false)
+    @Builder.Default
+    private Long monthlyEmailLimit = 5000L;
+
+    @Column(name = "storage_limit_mb", nullable = false)
+    @Builder.Default
+    private Long storageLimitMb = 2048L;
 
     @Column(name = "entitlements", nullable = false, length = 500)
     private String entitlements;

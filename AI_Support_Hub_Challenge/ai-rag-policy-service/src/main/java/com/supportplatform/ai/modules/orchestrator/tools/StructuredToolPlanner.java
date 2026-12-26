@@ -42,11 +42,16 @@ public class StructuredToolPlanner {
             return ToolPlanOutcome.none();
         }
         OrganizationToolEntity tool = matched.get();
+        String combinedContext = buildSearchableUserContext(customerMessage, history);
         if (tool.getInputSchemaJson() == null || tool.getInputSchemaJson().isBlank()) {
+            if (isReadTool(tool.getToolName()) && !hasExplicitReferenceId(combinedContext)) {
+                String cleanTool = tool.getToolName().replace("_", " ");
+                String followUp = "Before running `" + tool.getToolName()
+                        + "`, politely ask the customer to provide their reference or confirmation number so we can look up their " + cleanTool + ".";
+                return ToolPlanOutcome.askMissingSlot(tool, "reference_id", followUp);
+            }
             return ToolPlanOutcome.execute(tool);
         }
-
-        String combinedContext = buildSearchableUserContext(customerMessage, history);
         try {
             JsonNode schema = objectMapper.readTree(tool.getInputSchemaJson());
             JsonNode required = schema.path("required");
@@ -76,20 +81,42 @@ public class StructuredToolPlanner {
             "process", "create", "submit", "update", "execute", "run", "do", "make", "manage"
     );
 
+    private static final java.util.Set<String> GENERIC_QUERY_NOUNS = java.util.Set.of(
+            "status", "detail", "details", "info", "information", "history", "record", "records", "request", "requests"
+    );
+
     private static final java.util.Set<String> READ_TOOL_PREFIXES = java.util.Set.of(
             "get_", "check_", "track_", "fetch_", "lookup_", "list_", "find_", "view_"
     );
 
+    private static final Pattern LEADING_FILLER_PATTERN = Pattern.compile(
+            "^(?:(?:yeah|yes|yep|ok|okay|hi|hello|hey|sure|well|um|uh|please|so)[\\s,\\.!?:;-]+)+"
+    );
+
+    private boolean isReadTool(String toolName) {
+        if (toolName == null) return false;
+        String lower = toolName.toLowerCase();
+        return READ_TOOL_PREFIXES.stream().anyMatch(lower::startsWith);
+    }
+
+    private boolean hasExplicitReferenceId(String text) {
+        if (text == null || text.isBlank()) return false;
+        return REFERENCE_ID_PATTERN.matcher(text).find()
+                || EMAIL_PATTERN.matcher(text).find();
+    }
+
     protected Optional<OrganizationToolEntity> matchToolCandidate(String lower, List<OrganizationToolEntity> enabledTools) {
         java.util.Set<String> messageTokens = tokenizeUnicode(lower);
         boolean hasExplicitId = lower.contains("#") || lower.matches(".*\\d{3,}.*");
-        boolean isGeneralInquiry = lower.startsWith("can i ")
-                || lower.startsWith("could i ")
-                || lower.startsWith("how do i ")
-                || lower.startsWith("do you ")
-                || lower.startsWith("what ")
-                || lower.startsWith("which ")
-                || lower.startsWith("is it possible");
+        String strippedLower = LEADING_FILLER_PATTERN.matcher(lower).replaceFirst("");
+        boolean isGeneralInquiry = strippedLower.startsWith("can i ")
+                || strippedLower.startsWith("could i ")
+                || strippedLower.startsWith("may i ")
+                || strippedLower.startsWith("how do i ")
+                || strippedLower.startsWith("do you ")
+                || strippedLower.startsWith("what ")
+                || strippedLower.startsWith("which ")
+                || strippedLower.startsWith("is it possible");
 
         OrganizationToolEntity bestMatch = null;
         int bestScore = 0;
@@ -97,14 +124,17 @@ public class StructuredToolPlanner {
         for (OrganizationToolEntity tool : enabledTools) {
             String name = tool.getToolName().toLowerCase();
             String spacedName = name.replace("_", " ");
-            boolean isReadTool = READ_TOOL_PREFIXES.stream().anyMatch(name::startsWith);
+            boolean isReadTool = isReadTool(name);
 
             List<String> nameParts = java.util.Arrays.stream(name.split("_"))
                     .filter(p -> p.length() >= 3)
                     .toList();
             List<String> domainNouns = nameParts.stream()
-                    .filter(p -> !GENERIC_TOOL_VERBS.contains(p))
+                    .filter(p -> !GENERIC_TOOL_VERBS.contains(p) && !GENERIC_QUERY_NOUNS.contains(p))
                     .toList();
+            if (domainNouns.isEmpty()) {
+                continue;
+            }
 
             boolean hasPossessiveToolRef = domainNouns.stream()
                     .anyMatch(noun -> lower.contains("my " + noun));

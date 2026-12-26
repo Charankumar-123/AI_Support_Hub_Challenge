@@ -46,6 +46,18 @@ public class TicketEntity {
     @Column(name = "assigned_agent_id")
     private UUID assignedAgentId;
 
+    @Column(name = "category_id")
+    private UUID categoryId;
+
+    @Column(name = "category_code", nullable = false, length = 48)
+    private String categoryCode;
+
+    @Column(name = "source_channel", nullable = false, length = 32)
+    private String sourceChannel;
+
+    @Column(name = "parent_ticket_id")
+    private UUID parentTicketId;
+
     @Column(name = "priority", nullable = false, length = 24)
     private String priority;
 
@@ -57,6 +69,54 @@ public class TicketEntity {
 
     @Column(name = "resolution_summary", columnDefinition = "TEXT")
     private String resolutionSummary;
+
+    @Column(name = "assigned_at")
+    private Instant assignedAt;
+
+    @Column(name = "queued_at")
+    private Instant queuedAt;
+
+    @Column(name = "first_assigned_at")
+    private Instant firstAssignedAt;
+
+    @Column(name = "assignment_method", length = 32)
+    private String assignmentMethod;
+
+    @Column(name = "first_responded_at")
+    private Instant firstRespondedAt;
+
+    @Column(name = "resolved_at")
+    private Instant resolvedAt;
+
+    @Column(name = "closed_at")
+    private Instant closedAt;
+
+    @Column(name = "customer_unread_updates", nullable = false)
+    private Integer customerUnreadUpdates;
+
+    @Column(name = "agent_unread_customer_reply", nullable = false)
+    private Boolean agentUnreadCustomerReply;
+
+    @Column(name = "last_customer_reply_at")
+    private Instant lastCustomerReplyAt;
+
+    @Column(name = "last_agent_reply_at")
+    private Instant lastAgentReplyAt;
+
+    @Column(name = "sla_due_at")
+    private Instant slaDueAt;
+
+    @Column(name = "csat_rating")
+    private Integer csatRating;
+
+    @Column(name = "csat_feedback", columnDefinition = "TEXT")
+    private String csatFeedback;
+
+    @Column(name = "customer_confirmed_closed_at")
+    private Instant customerConfirmedClosedAt;
+
+    @Column(name = "external_thread_id", length = 180)
+    private String externalThreadId;
 
     @Version
     @Column(name = "version", nullable = false)
@@ -71,6 +131,10 @@ public class TicketEntity {
     @PrePersist
     protected void onCreate() {
         Instant now = Instant.now();
+        if (categoryCode == null || categoryCode.isBlank()) categoryCode = "GENERAL";
+        if (sourceChannel == null || sourceChannel.isBlank()) sourceChannel = "WEB_TEXT_CHAT";
+        if (customerUnreadUpdates == null) customerUnreadUpdates = 0;
+        if (agentUnreadCustomerReply == null) agentUnreadCustomerReply = false;
         if (createdAt == null) createdAt = now;
         if (updatedAt == null) updatedAt = now;
     }

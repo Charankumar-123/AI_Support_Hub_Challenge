@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Code2, LayoutDashboard, LogOut, Menu, Shield, X } from 'lucide-react';
 import { authApi } from '../services/apiClient';
 import { useAuthSession } from '../store/authSession';
+import { getDashboardPathForSession } from '../utils/roleRouting';
 
 export const Navbar: React.FC = () => {
   const { session } = useAuthSession();
@@ -13,7 +14,7 @@ export const Navbar: React.FC = () => {
   const isLanding = location.pathname === '/';
   const isDevelopers = location.pathname === '/developers';
   const isPlatformUser = session?.userScope === 'PLATFORM';
-  const consolePath = isPlatformUser ? '/platform' : '/dashboard';
+  const consolePath = getDashboardPathForSession(session);
   const consoleLabel = isPlatformUser
     ? 'Platform Console'
     : session?.organizationName || 'Workspace';

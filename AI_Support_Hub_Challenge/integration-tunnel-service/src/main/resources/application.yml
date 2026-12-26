@@ -37,6 +37,13 @@ eureka:
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
 
+platform:
+  security:
+    gateway-shared-secret: ${GATEWAY_SHARED_SECRET:edesk-internal-gateway-zero-trust-token-2026}
+  support-widget:
+    ecommerce-api-base-url: ${ECOMMERCE_API_BASE_URL:http://localhost:8090}
+    ecommerce-shared-secret: ${SUPPORT_HUB_SHARED_SECRET:edesk-internal-support-hub-ecommerce-secret-2026}
+
 management:
   endpoints:
     web:

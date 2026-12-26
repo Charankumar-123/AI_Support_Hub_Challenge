@@ -7,8 +7,10 @@ import {
   CheckCircle2,
   Circle,
   ExternalLink,
+  History,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -20,6 +22,7 @@ import type {
   AiAgentSummaryDto,
   KnowledgeChunkDto,
   KnowledgeDocumentDto,
+  KnowledgeDocumentVersionDto,
   OrganizationToolDto,
 } from '../../types/workspace';
 import { GuidedAiSetupWizard } from './GuidedAiSetupWizard';
@@ -51,6 +54,12 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
   const [tools, setTools] = useState<OrganizationToolDto[]>([]);
   const [docs, setDocs] = useState<KnowledgeDocumentDto[]>([]);
   const [chunks, setChunks] = useState<{ docTitle: string; items: KnowledgeChunkDto[] } | null>(null);
+  const [docVersions, setDocVersions] = useState<{ doc: KnowledgeDocumentDto; items: KnowledgeDocumentVersionDto[] } | null>(null);
+  const [updatingDocId, setUpdatingDocId] = useState<string | null>(null);
+  const [newVersionContent, setNewVersionContent] = useState<string>('');
+  const [faqMode, setFaqMode] = useState<boolean>(false);
+  const [faqQuestion, setFaqQuestion] = useState<string>('');
+  const [faqAnswer, setFaqAnswer] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -199,15 +208,24 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
     setSaving(true);
     setBanner(null);
     try {
+      const effectiveType = faqMode ? 'FAQ' : docSourceType;
+      const effectiveContent = faqMode
+        ? `Q: ${faqQuestion.trim()}\nA: ${faqAnswer.trim()}`
+        : docContent;
+      const effectiveTitle = faqMode && !docTitle.trim()
+        ? faqQuestion.trim().slice(0, 80)
+        : docTitle.trim();
       await knowledgeBaseApi.createDocument({
-        title: docTitle,
-        sourceType: docSourceType,
+        title: effectiveTitle,
+        sourceType: effectiveType,
         visibilityScope: docScope,
-        content: docContent,
+        content: effectiveContent,
       });
       setDocTitle('');
       setDocContent('');
-      setBanner({ type: 'ok', text: 'Knowledge document chunked & published to tenant RAG store.' });
+      setFaqQuestion('');
+      setFaqAnswer('');
+      setBanner({ type: 'ok', text: 'Knowledge document chunked, embedded & published (v1).' });
       await loadData();
     } catch (err) {
       setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Failed to publish document.' });
@@ -216,19 +234,69 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
     }
   };
 
-  const handleUploadTextFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadKnowledgeFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetDocId?: string
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setSaving(true);
+    setBanner(null);
     try {
-      const text = await file.text();
-      const baseTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
-      setDocTitle((prev) => prev || baseTitle);
-      setDocContent(text.trim());
-      setBanner({ type: 'ok', text: `Loaded "${file.name}" into the Knowledge Base editor. Review and click Index & Publish.` });
-    } catch {
-      setBanner({ type: 'err', text: 'Could not read the selected file. Please upload a .txt or .md document.' });
+      if (targetDocId) {
+        const res = await knowledgeBaseApi.uploadNewVersion(targetDocId, file);
+        setBanner({
+          type: 'ok',
+          text: `Uploaded "${file.name}" as v${res.data.activeVersion} (${res.data.chunkCount} chunks indexed).`,
+        });
+        setUpdatingDocId(null);
+      } else {
+        const res = await knowledgeBaseApi.uploadDocument(
+          file,
+          docTitle.trim() || undefined,
+          docSourceType,
+          docScope
+        );
+        setDocTitle('');
+        setBanner({
+          type: 'ok',
+          text: `Parsed "${file.name}" → "${res.data.title}" (${res.data.chunkCount} chunks indexed, v${res.data.activeVersion}).`,
+        });
+      }
+      await loadData();
+    } catch (err) {
+      setBanner({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Could not parse or index the uploaded file.',
+      });
     } finally {
+      setSaving(false);
       e.target.value = '';
+    }
+  };
+
+  const handlePublishTextVersion = async (doc: KnowledgeDocumentDto) => {
+    if (!newVersionContent.trim()) return;
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await knowledgeBaseApi.publishVersion(doc.id, {
+        title: doc.title,
+        sourceType: doc.sourceType,
+        visibilityScope: doc.visibilityScope,
+        content: newVersionContent.trim(),
+      });
+      setUpdatingDocId(null);
+      setNewVersionContent('');
+      setBanner({
+        type: 'ok',
+        text: `Published v${res.data.activeVersion} for "${doc.title}" (${res.data.chunkCount} chunks indexed).`,
+      });
+      await loadData();
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Failed to publish new version.' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -515,20 +583,58 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4 text-slate-800" />
               <h3 className="font-['Plus_Jakarta_Sans'] text-sm font-bold text-slate-900">
-                Tenant Knowledge Base (RAG Documents &amp; Chunks)
+                Tenant Knowledge Base (PDF, DOCX, TXT, FAQs, Product Manuals &amp; Versioning)
               </h3>
             </div>
             {canManageKb && (
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-300 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-stone-100">
-                <Upload className="h-3.5 w-3.5" />
-                <span>Import .txt / .md File</span>
-                <input
-                  type="file"
-                  accept=".txt,.md,.markdown,.csv"
-                  onChange={handleUploadTextFile}
-                  className="hidden"
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setFaqMode((v) => !v)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                    faqMode
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-stone-300 bg-white text-slate-800 hover:bg-stone-50'
+                  }`}
+                >
+                  {faqMode ? 'Document Editor' : '+ Quick FAQ Entry'}
+                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Upload PDF / DOCX / TXT</span>
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md,.markdown,.csv"
+                    onChange={(e) => handleUploadKnowledgeFile(e)}
+                    disabled={saving}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    setSaving(true);
+                    setBanner(null);
+                    try {
+                      const res = await knowledgeBaseApi.reindexAll();
+                      setBanner({
+                        type: 'ok',
+                        text: `Re-indexed ${res.data.rechunkedDocuments} documents (${res.data.indexedChunks} semantic vectors).`,
+                      });
+                    } catch (err) {
+                      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Reindex failed.' });
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-stone-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Reindex Embeddings</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -536,23 +642,31 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
             <form onSubmit={handleCreateDoc} className="mt-4 space-y-3 rounded-xl border border-stone-200 bg-[#FAF9F6] p-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                 <input
-                  required
-                  placeholder="Document Title (e.g. Refund & Cancellation Policy)"
+                  required={!faqMode}
+                  placeholder={faqMode ? 'FAQ Title (optional — auto-filled from question)' : 'Document Title (e.g. Return & Refund Policy)'}
                   value={docTitle}
                   onChange={(e) => setDocTitle(e.target.value)}
                   className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs sm:col-span-2"
                 />
-                <select
-                  value={docSourceType}
-                  onChange={(e) => setDocSourceType(e.target.value)}
-                  className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold"
-                >
-                  <option value="POLICY_DOC">POLICY_DOC (Official Policy)</option>
-                  <option value="FAQ">FAQ (Questions &amp; Answers)</option>
-                  <option value="MARKDOWN">MARKDOWN (Guide / Notes)</option>
-                  <option value="SOP">SOP (Standard Procedure)</option>
-                  <option value="URL">URL (Web Reference)</option>
-                </select>
+                {!faqMode ? (
+                  <select
+                    value={docSourceType}
+                    onChange={(e) => setDocSourceType(e.target.value)}
+                    className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="POLICY_DOC">POLICY_DOC (Official Policy)</option>
+                    <option value="PRODUCT_MANUAL">PRODUCT_MANUAL (Product Manual)</option>
+                    <option value="FAQ">FAQ (Questions &amp; Answers)</option>
+                    <option value="SOP">SOP (Standard Procedure)</option>
+                    <option value="MARKDOWN">MARKDOWN (Guide / Docs)</option>
+                    <option value="TXT">TXT (Plain Documentation)</option>
+                    <option value="URL">URL (Web Reference)</option>
+                  </select>
+                ) : (
+                  <div className="flex items-center rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-slate-700">
+                    FAQ Pair Entry
+                  </div>
+                )}
                 <select
                   value={docScope}
                   onChange={(e) => setDocScope(e.target.value)}
@@ -562,14 +676,33 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
                   <option value="INTERNAL_AGENT_ONLY">INTERNAL_AGENT_ONLY (Agent Copilot)</option>
                 </select>
               </div>
-              <textarea
-                required
-                rows={3}
-                placeholder="Paste policy text or FAQ pairs (paragraphs are automatically chunked for RAG)..."
-                value={docContent}
-                onChange={(e) => setDocContent(e.target.value)}
-                className="w-full rounded-lg border border-stone-300 bg-white p-3 text-xs"
-              />
+              {faqMode ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <input
+                    required
+                    placeholder="Customer Question (e.g. Can I return a product after 7 days?)"
+                    value={faqQuestion}
+                    onChange={(e) => setFaqQuestion(e.target.value)}
+                    className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs"
+                  />
+                  <input
+                    required
+                    placeholder="Official Answer (grounded answer used by AI)"
+                    value={faqAnswer}
+                    onChange={(e) => setFaqAnswer(e.target.value)}
+                    className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+              ) : (
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="Paste policy, product manual, or FAQ text — or click 'Upload PDF / DOCX / TXT' above to ingest a document directly..."
+                  value={docContent}
+                  onChange={(e) => setDocContent(e.target.value)}
+                  className="w-full rounded-lg border border-stone-300 bg-white p-3 text-xs"
+                />
+              )}
               <div className="flex justify-end">
                 <button
                   type="submit"
@@ -603,31 +736,56 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
                     </span>
                   </div>
                   <p className="mt-0.5 text-[11px] text-slate-500">
-                    {d.visibilityScope} · v{d.activeVersion} · {d.chunkCount} chunk(s)
+                    {d.visibilityScope} · <strong className="text-slate-700">v{d.activeVersion}</strong> · {d.chunkCount} chunk(s)
+                    {d.originalFilename ? ` · File: ${d.originalFilename}` : ''}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {canManageKb && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={async () => {
-                        setSaving(true);
-                        try {
-                          await knowledgeBaseApi.updateStatus(
-                            d.id,
-                            d.status === 'PUBLISHED' ? 'ARCHIVED' : 'PUBLISHED'
-                          );
-                          await loadData();
-                        } finally {
-                          setSaving(false);
-                        }
-                      }}
-                      className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-stone-50"
-                    >
-                      {d.status === 'PUBLISHED' ? 'Archive' : 'Publish'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          setUpdatingDocId(updatingDocId === d.id ? null : d.id);
+                          setNewVersionContent('');
+                        }}
+                        className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-stone-50"
+                      >
+                        {updatingDocId === d.id ? 'Cancel Update' : '+ New Version'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={async () => {
+                          setSaving(true);
+                          try {
+                            await knowledgeBaseApi.updateStatus(
+                              d.id,
+                              d.status === 'PUBLISHED' ? 'ARCHIVED' : 'PUBLISHED'
+                            );
+                            await loadData();
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                        className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-stone-50"
+                      >
+                        {d.status === 'PUBLISHED' ? 'Archive' : 'Publish'}
+                      </button>
+                    </>
                   )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await knowledgeBaseApi.listVersions(d.id);
+                      setDocVersions({ doc: d, items: res.data });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800"
+                  >
+                    <History className="h-3 w-3" />
+                    <span>Versions</span>
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {
@@ -639,9 +797,103 @@ export const WorkspaceAiKnowledgeTab: React.FC<Props> = ({
                     Inspect Chunks
                   </button>
                 </div>
+                {updatingDocId === d.id && (
+                  <div className="mt-2 w-full space-y-2 border-t border-stone-200 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700">
+                        Publish Version v{(d.activeVersion || 1) + 1} for {d.title}
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-900 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white">
+                        <Upload className="h-3 w-3" />
+                        <span>Upload Replacement PDF / DOCX / TXT</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx,.txt,.md,.markdown,.csv"
+                          onChange={(e) => handleUploadKnowledgeFile(e, d.id)}
+                          disabled={saving}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                    <textarea
+                      rows={2}
+                      placeholder="Or paste updated document text here to publish a new version..."
+                      value={newVersionContent}
+                      onChange={(e) => setNewVersionContent(e.target.value)}
+                      className="w-full rounded-lg border border-stone-300 bg-white p-2 text-xs"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={saving || !newVersionContent.trim()}
+                        onClick={() => handlePublishTextVersion(d)}
+                        className="rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                      >
+                        Publish v{(d.activeVersion || 1) + 1}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
+
+          {docVersions && (
+            <div className="mt-4 rounded-xl border border-slate-900 bg-white p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-slate-900">
+                  Version History: {docVersions.doc.title} (Active: v{docVersions.doc.activeVersion})
+                </p>
+                <button type="button" onClick={() => setDocVersions(null)} className="text-xs font-semibold text-slate-500">
+                  Close
+                </button>
+              </div>
+              <div className="mt-3 space-y-2">
+                {docVersions.items.map((v) => {
+                  const isActive = v.versionNumber === docVersions.doc.activeVersion;
+                  return (
+                    <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#FAF9F6] p-2.5 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-slate-900">v{v.versionNumber}</span>{' '}
+                        <span className="text-slate-700">· {v.title}</span>
+                        {v.originalFilename && <span className="text-slate-500"> ({v.originalFilename})</span>}
+                        <p className="text-[10px] text-slate-500">
+                          {v.chunkCount} chunks · Hash {v.contentHash?.slice(0, 10)} · By {v.createdByName || 'Admin'}
+                        </p>
+                      </div>
+                      {isActive ? (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                          ACTIVE
+                        </span>
+                      ) : (
+                        canManageKb && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={async () => {
+                              setSaving(true);
+                              try {
+                                await knowledgeBaseApi.rollbackVersion(docVersions.doc.id, v.versionNumber);
+                                setDocVersions(null);
+                                setBanner({ type: 'ok', text: `Rolled back "${docVersions.doc.title}" to v${v.versionNumber}.` });
+                                await loadData();
+                              } finally {
+                                setSaving(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-stone-100"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Rollback to v{v.versionNumber}</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {chunks && (
             <div className="mt-4 rounded-xl border border-slate-900 bg-white p-4">

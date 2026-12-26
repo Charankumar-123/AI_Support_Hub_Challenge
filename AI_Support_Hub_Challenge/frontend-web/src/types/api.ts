@@ -389,3 +389,143 @@ export interface OnboardingRegistrationSummaryDto {
   status: string;
   createdAtUtc: string | null;
 }
+
+// =========================================================================
+// Phase 1 Platform Organization Lifecycle & Invitations DTOs
+// =========================================================================
+
+export type OrganizationLifecycleStatus = 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED' | 'PROVISIONING' | 'PROVISION_FAILED';
+
+export interface RegisterOrganizationRequestDto {
+  organizationName: string;
+  tenantKey?: string;
+  adminFullName: string;
+  adminEmail: string;
+  adminPhone?: string;
+  industryType: string;
+  defaultTimezone: string;
+  defaultLanguage: string;
+  planCode: string;
+  billingCycle: 'MONTHLY' | 'ANNUAL';
+  maxAgentSeats?: number;
+  aiMonthlyLimitCredits?: number;
+}
+
+export interface UpdateOrganizationSubscriptionRequestDto {
+  planCode: string;
+  billingCycle: 'MONTHLY' | 'ANNUAL';
+  maxAgentSeats: number;
+  aiMonthlyLimitCredits: number;
+  monthlyConversationLimit?: number;
+  monthlyVoiceMinutesLimit?: number;
+  monthlyWhatsappLimit?: number;
+  monthlyEmailLimit?: number;
+  storageLimitMb?: number;
+  syncWalletToLimit?: boolean;
+}
+
+export interface OrganizationSummaryDto {
+  organizationId: string;
+  organizationName: string;
+  tenantKey: string;
+  tenantSchema: string;
+  adminEmail: string | null;
+  industryType: string;
+  status: OrganizationLifecycleStatus | string;
+  subscriptionId: string | null;
+  planCode: string;
+  billingCycle: string;
+  maxAgentSeats: number;
+  aiUsageLimitCredits: number;
+  availableCredits: number;
+  consumedCredits: number;
+  createdAtUtc: string | null;
+}
+
+export interface OrganizationDetailDto {
+  organizationId: string;
+  organizationName: string;
+  tenantKey: string;
+  tenantSchema: string;
+  adminEmail: string | null;
+  industryType: string;
+  isolationMode: string;
+  status: OrganizationLifecycleStatus | string;
+  suspendedReason: string | null;
+  deactivatedAtUtc: string | null;
+  defaultTimezone: string;
+  defaultLanguage: string;
+  subscriptionId: string | null;
+  planCode: string;
+  billingCycle: string;
+  subscriptionStatus: string;
+  maxAgentSeats: number;
+  aiUsageLimitCredits: number;
+  includedMonthlyCredits: number;
+  monthlyConversationLimit?: number;
+  monthlyVoiceMinutesLimit?: number;
+  monthlyWhatsappLimit?: number;
+  monthlyEmailLimit?: number;
+  storageLimitMb?: number;
+  entitlements: string[];
+  currentPeriodEndUtc: string | null;
+  availableCredits: number;
+  reservedCredits: number;
+  consumedCredits: number;
+  activeStaffCount: number;
+  coreSchemaReady: boolean;
+  aiSchemaReady: boolean;
+  integrationSchemaReady: boolean;
+  latestInvitationStatus: string | null;
+  latestInvitationEmail: string | null;
+  invitationExpiresAtUtc: string | null;
+  invitationToken?: string | null;
+  invitationUrl?: string | null;
+  createdAtUtc: string | null;
+  updatedAtUtc: string | null;
+}
+
+export interface InvitationPreviewDto {
+  organizationId: string;
+  organizationName: string;
+  tenantKey: string;
+  email: string;
+  fullName: string;
+  roleCode: string;
+  status: string;
+  valid: boolean;
+  expiresAtUtc: string;
+}
+
+export interface AcceptInviteRequestDto {
+  token: string;
+  password: string;
+  fullName?: string;
+}
+
+export interface OrganizationUsageSummaryDto {
+  organizationId: string;
+  organizationName: string;
+  tenantKey: string;
+  usageMonth: string;
+  planCode: string;
+  billingCycle: string;
+  activeAgents: number;
+  maxAgentSeats: number;
+  conversationsUsed: number;
+  monthlyConversationLimit: number;
+  aiTurnsUsed: number;
+  aiTokensUsed: number;
+  aiMonthlyLimitCredits: number;
+  availableCredits: number;
+  consumedCredits: number;
+  voiceSecondsUsed: number;
+  monthlyVoiceMinutesLimit: number;
+  whatsappMessagesUsed: number;
+  monthlyWhatsappLimit: number;
+  emailMessagesUsed: number;
+  monthlyEmailLimit: number;
+  storageBytesUsed: number;
+  storageLimitMb: number;
+  currentPeriodEndUtc: string | null;
+}

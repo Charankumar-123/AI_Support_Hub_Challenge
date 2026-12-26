@@ -33,6 +33,12 @@ import java.util.function.Consumer;
 @Component
 public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
 
+    private static final List<String> FALLBACK_MODELS = List.of(
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash"
+    );
+
     private final ObjectMapper objectMapper;
     private final String baseUrl;
     private final String apiKey;
@@ -45,7 +51,7 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
             @Value("${platform.llm.gemini.base-url:https://generativelanguage.googleapis.com}") String baseUrl,
             @Value("${platform.llm.gemini.api-key:}") String apiKey,
             @Value("${platform.llm.gemini.default-model:gemini-3.5-flash-lite}") String defaultModel,
-            @Value("${platform.llm.gemini.timeout-ms:10000}") long timeoutMs) {
+            @Value("${platform.llm.gemini.timeout-ms:20000}") long timeoutMs) {
         this.objectMapper = objectMapper;
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.apiKey = apiKey != null ? apiKey.trim() : "";
@@ -87,10 +93,31 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
     @Override
     public LlmGenerationResult generate(String modelName, List<LlmChatMessage> messages) {
         long start = System.currentTimeMillis();
-        String effectiveModel = (modelName != null && !modelName.isBlank()) ? modelName.trim() : defaultModel;
+        String effectiveModel = resolveEffectiveModel(modelName);
         if (!isConfigured()) {
             return fallback(effectiveModel, 0);
         }
+        GeminiAttempt first = executeGenerate(effectiveModel, messages);
+        if (first.modelNotFound()) {
+            for (String alt : FALLBACK_MODELS) {
+                if (alt.equalsIgnoreCase(effectiveModel)) continue;
+                log.info("Retrying Gemini generation with fallback model [{}] after 404 on [{}]", alt, effectiveModel);
+                GeminiAttempt retry = executeGenerate(alt, messages);
+                if (!retry.result().isFallbackUsed() || !retry.modelNotFound()) {
+                    return retry.result();
+                }
+            }
+        }
+        return first.result().getContent() != null
+                ? first.result()
+                : fallback(effectiveModel, System.currentTimeMillis() - start);
+    }
+
+    private record GeminiAttempt(LlmGenerationResult result, boolean modelNotFound) {}
+
+    private GeminiAttempt executeGenerate(String effectiveModel, List<LlmChatMessage> messages) {
+        long start = System.currentTimeMillis();
+        boolean notFound = false;
         try {
             String url = baseUrl + "/v1beta/models/" + URLEncoder.encode(effectiveModel, StandardCharsets.UTF_8)
                     + ":generateContent?key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
@@ -107,15 +134,16 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
                 JsonNode root = objectMapper.readTree(response.body());
                 String content = extractText(root);
                 if (!content.isBlank()) {
-                    return LlmGenerationResult.builder()
+                    return new GeminiAttempt(LlmGenerationResult.builder()
                             .providerUsed("GEMINI")
                             .modelUsed(effectiveModel)
                             .content(content.trim())
                             .fallbackUsed(false)
                             .latencyMs(latency)
-                            .build();
+                            .build(), false);
                 }
             } else {
+                notFound = response.statusCode() == 404;
                 String errBody = response.body() != null ? response.body() : "";
                 if (errBody.length() > 300) errBody = errBody.substring(0, 300) + "...";
                 log.warn("Gemini returned HTTP {} for model={}: {}", response.statusCode(), effectiveModel, errBody);
@@ -123,18 +151,38 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
         } catch (Exception ex) {
             log.warn("Gemini generation failed for model={}: {}", effectiveModel, ex.getMessage());
         }
-        return fallback(effectiveModel, System.currentTimeMillis() - start);
+        return new GeminiAttempt(fallback(effectiveModel, System.currentTimeMillis() - start), notFound);
     }
 
     @Override
     public LlmGenerationResult generateStream(
             String modelName, List<LlmChatMessage> messages, Consumer<String> onToken) {
         long start = System.currentTimeMillis();
-        String effectiveModel = (modelName != null && !modelName.isBlank()) ? modelName.trim() : defaultModel;
+        String effectiveModel = resolveEffectiveModel(modelName);
         if (!isConfigured()) {
             return fallback(effectiveModel, 0);
         }
+        GeminiAttempt first = executeGenerateStream(effectiveModel, messages, onToken);
+        if (first.modelNotFound()) {
+            for (String alt : FALLBACK_MODELS) {
+                if (alt.equalsIgnoreCase(effectiveModel)) continue;
+                log.info("Retrying Gemini stream with fallback model [{}] after 404 on [{}]", alt, effectiveModel);
+                GeminiAttempt retry = executeGenerateStream(alt, messages, onToken);
+                if (!retry.result().isFallbackUsed() || !retry.modelNotFound()) {
+                    return retry.result();
+                }
+            }
+        }
+        return first.result().getContent() != null
+                ? first.result()
+                : fallback(effectiveModel, System.currentTimeMillis() - start);
+    }
+
+    private GeminiAttempt executeGenerateStream(
+            String effectiveModel, List<LlmChatMessage> messages, Consumer<String> onToken) {
+        long start = System.currentTimeMillis();
         StringBuilder fullContent = new StringBuilder();
+        boolean notFound = false;
         try {
             String url = baseUrl + "/v1beta/models/" + URLEncoder.encode(effectiveModel, StandardCharsets.UTF_8)
                     + ":streamGenerateContent?alt=sse&key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
@@ -164,15 +212,16 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
                 long latency = System.currentTimeMillis() - start;
                 if (!fullContent.isEmpty()) {
                     log.info("Gemini stream [{}] completed in {}ms", effectiveModel, latency);
-                    return LlmGenerationResult.builder()
+                    return new GeminiAttempt(LlmGenerationResult.builder()
                             .providerUsed("GEMINI")
                             .modelUsed(effectiveModel)
                             .content(fullContent.toString().trim())
                             .fallbackUsed(false)
                             .latencyMs(latency)
-                            .build();
+                            .build(), false);
                 }
             } else {
+                notFound = response.statusCode() == 404;
                 String errBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
                 if (errBody.length() > 300) errBody = errBody.substring(0, 300) + "...";
                 log.warn("Gemini stream returned HTTP {} for model={}: {}", response.statusCode(), effectiveModel, errBody);
@@ -180,7 +229,15 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
         } catch (Exception ex) {
             log.warn("Gemini stream failed for model={}: {}", effectiveModel, ex.getMessage());
         }
-        return fallback(effectiveModel, System.currentTimeMillis() - start);
+        return new GeminiAttempt(fallback(effectiveModel, System.currentTimeMillis() - start), notFound);
+    }
+
+    private String resolveEffectiveModel(String requested) {
+        if (requested == null || requested.isBlank()) {
+            return defaultModel;
+        }
+        String trimmed = requested.trim();
+        return trimmed.toLowerCase().contains("gemini") ? trimmed : defaultModel;
     }
 
     private Map<String, Object> buildGeminiPayload(List<LlmChatMessage> messages) {
@@ -200,7 +257,7 @@ public class GeminiLlmProviderStrategy implements LlmProviderStrategy {
         }
         Map<String, Object> generationConfig = new LinkedHashMap<>();
         generationConfig.put("temperature", 0.2);
-        generationConfig.put("maxOutputTokens", 180);
+        generationConfig.put("maxOutputTokens", 300);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         if (!systemText.isEmpty()) {

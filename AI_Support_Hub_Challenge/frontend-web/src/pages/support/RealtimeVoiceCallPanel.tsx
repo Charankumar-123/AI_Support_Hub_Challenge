@@ -47,6 +47,7 @@ interface Props {
   senderHandle: string;
   verificationLevel: string;
   onVerificationChange: (level: string) => void;
+  onTrackTicket?: (ticketNumber: string, trackingToken?: string) => void;
 }
 
 function formatTimer(seconds: number): string {
@@ -82,6 +83,7 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
   senderHandle,
   verificationLevel,
   onVerificationChange,
+  onTrackTicket,
 }) => {
   const [phase, setPhase] = useState<VoicePhase>('IDLE');
   const [muted, setMuted] = useState<boolean>(false);
@@ -94,6 +96,12 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
   const [showTranscript, setShowTranscript] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [callSummaryNote, setCallSummaryNote] = useState<string | null>(null);
+  const [callTicketNumber, setCallTicketNumber] = useState<string | null>(null);
+  const [callTrackingToken, setCallTrackingToken] = useState<string | undefined>(undefined);
+  const [voiceConversationId, setVoiceConversationId] = useState<string | null>(null);
+  const [ownershipState, setOwnershipState] = useState<string>('AI_ACTIVE');
+  const [activeAgentName, setActiveAgentName] = useState<string | null>(null);
+  const [requestingHuman, setRequestingHuman] = useState<boolean>(false);
 
   // Step-up OTP (shown inline only when AI requests verification)
   const [needsOtp, setNeedsOtp] = useState<boolean>(false);
@@ -113,6 +121,7 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
   const mutedRef = useRef<boolean>(false);
   const phaseRef = useRef<VoicePhase>('IDLE');
   const bargeInFramesRef = useRef<number>(0);
+  const endCloseTimerRef = useRef<number | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -210,6 +219,7 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
   const handleStartCall = async () => {
     setErrorMsg(null);
     setCallSummaryNote(null);
+    setCallTicketNumber(null);
     setTranscript([]);
     setInterimText('');
     setElapsedSeconds(0);
@@ -336,6 +346,10 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
           setPhase('THINKING');
           return;
         }
+        if (frame.event === 'language_updated' && frame.language) {
+          setSelectedLanguage(frame.language);
+          return;
+        }
         if (frame.event === 'greeting') {
           stopAudioPlayback();
           if (frame.ttsProvider) {
@@ -379,7 +393,65 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
           drainAudioQueue();
           return;
         }
+        if (frame.event === 'session_linked') {
+          if (frame.conversationId) setVoiceConversationId(frame.conversationId);
+          if (frame.ownershipState) setOwnershipState(frame.ownershipState);
+          if (frame.ticketNumber) setCallTicketNumber(frame.ticketNumber);
+        }
+
+        if (frame.event === 'ownership_changed') {
+          if (frame.conversationId) setVoiceConversationId(frame.conversationId);
+          if (frame.ownershipState) setOwnershipState(frame.ownershipState);
+          setActiveAgentName(frame.activeAgentName || null);
+          if (frame.ownershipState === 'HUMAN_ACTIVE' || frame.ownershipState === 'HUMAN_REQUESTED') {
+            audioQueueRef.current = [];
+            isPlayingQueueRef.current = false;
+            setPhase('LISTENING');
+          }
+          if (frame.systemNoticeText) {
+            setTranscript((prev) => [
+              ...prev,
+              {
+                id: `sys_${Date.now()}`,
+                sender: 'AI',
+                text: `[Notice] ${frame.systemNoticeText}`,
+                state: frame.ownershipState || 'HUMAN_REQUESTED',
+              },
+            ]);
+          }
+        }
+
+        if (frame.event === 'agent_message' && frame.text) {
+          setTranscript((prev) => [
+            ...prev,
+            {
+              id: `agent_${Date.now()}`,
+              sender: 'AI',
+              text: `${frame.senderName || 'Human Specialist'}: ${frame.text}`,
+              state: 'HUMAN_ACTIVE',
+            },
+          ]);
+        }
+
         if (frame.event === 'ai_turn_done') {
+          if (frame.conversationId) {
+            setVoiceConversationId(frame.conversationId);
+          }
+          if (frame.ownershipState) {
+            setOwnershipState(frame.ownershipState);
+          }
+          if (frame.ticketNumber) {
+            setCallTicketNumber(frame.ticketNumber);
+          }
+          if (frame.ttsProvider) {
+            const labels: Record<string, string> = {
+              DEEPGRAM: 'Deepgram Live STT + Aura-2',
+              SARVAM: 'Sarvam AI (Indic Speech)',
+              BHASHINI: 'Bhashini / AI4Bharat Cloud',
+              AI4BHARAT_LOCAL: 'AI4Bharat Local Sidecar',
+            };
+            setTtsEngine(labels[frame.ttsProvider] || 'Browser Voice');
+          }
           if (frame.verificationLevel) onVerificationChange(frame.verificationLevel);
           if (frame.conversationState === 'AWAITING_VERIFICATION') setNeedsOtp(true);
           setTranscript((prev) => {
@@ -410,9 +482,21 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
           const secs = frame.connectedSeconds ?? elapsedSeconds;
           const credits =
             typeof frame.creditsCharged === 'number' ? frame.creditsCharged : Number((secs / 60).toFixed(2));
+          if (frame.ticketNumber) {
+            setCallTicketNumber(frame.ticketNumber);
+          }
+          if (frame.trackingToken) {
+            setCallTrackingToken(frame.trackingToken);
+          }
           setCallSummaryNote(
             `Call ended (${formatTimer(secs)}) · ${credits.toFixed(2)} voice credits billed exact pro-rata.`
           );
+          if (endCloseTimerRef.current !== null) {
+            window.clearTimeout(endCloseTimerRef.current);
+            endCloseTimerRef.current = null;
+          }
+          wsRef.current?.close();
+          wsRef.current = null;
         }
       } catch {
         // ignore non-json frames
@@ -447,10 +531,11 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
     const secs = Math.max(1, elapsedSeconds);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ event: 'stop' }));
-      window.setTimeout(() => {
+      endCloseTimerRef.current = window.setTimeout(() => {
         wsRef.current?.close();
         wsRef.current = null;
-      }, 300);
+        endCloseTimerRef.current = null;
+      }, 2500);
     } else {
       wsRef.current = null;
     }
@@ -491,6 +576,9 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       activeCallRef.current = false;
+      if (endCloseTimerRef.current !== null) {
+        window.clearTimeout(endCloseTimerRef.current);
+      }
       releaseMicrophone();
       stopAudioPlayback();
       wsRef.current?.close();
@@ -660,9 +748,42 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
                   <PhoneOff className="h-4 w-4" />
                   <span>End Call</span>
                 </button>
+                {voiceConversationId && ownershipState === 'AI_ACTIVE' && (
+                  <button
+                    type="button"
+                    disabled={requestingHuman}
+                    onClick={async () => {
+                      setRequestingHuman(true);
+                      try {
+                        const res = await omnichannelApi.requestHuman(
+                          tenantKey,
+                          voiceConversationId,
+                          senderHandle,
+                          'Caller requested human specialist during live voice call'
+                        );
+                        setOwnershipState(res.data.ownershipState);
+                        setActiveAgentName(res.data.activeAgentName);
+                      } catch {
+                        // ignore
+                      } finally {
+                        setRequestingHuman(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-900 bg-white px-4 py-2.5 text-xs font-bold text-slate-900 hover:bg-stone-100"
+                  >
+                    <span>{requestingHuman ? 'Connecting...' : 'Speak to Human'}</span>
+                  </button>
+                )}
               </>
             )}
           </div>
+          {ownershipState !== 'AI_ACTIVE' && (
+            <p className="mt-2 text-center text-[11px] font-bold text-emerald-800">
+              {ownershipState === 'HUMAN_ACTIVE'
+                ? `Live Human Specialist Connected: ${activeAgentName || 'Support Agent'} (AI muted)`
+                : 'Queued for Human Specialist — AI handoff active'}
+            </p>
+          )}
         </div>
       </div>
 
@@ -712,9 +833,28 @@ export const RealtimeVoiceCallPanel: React.FC<Props> = ({
       )}
 
       {callSummaryNote && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-          <span>{callSummaryNote}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+            <span>{callSummaryNote}</span>
+          </div>
+          {callTicketNumber && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2.5 py-1 font-mono text-[11px] font-bold text-amber-950">
+                <Ticket className="h-3.5 w-3.5 text-amber-800" />
+                <span>Support Ticket: {callTicketNumber}</span>
+              </span>
+              {onTrackTicket && (
+                <button
+                  type="button"
+                  onClick={() => onTrackTicket(callTicketNumber, callTrackingToken)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                >
+                  <span>Track Ticket &amp; Reply / Upload Proof →</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 

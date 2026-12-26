@@ -35,6 +35,15 @@ public class SupportTeamEntity {
     @Column(name = "routing_strategy", nullable = false, length = 32)
     private String routingStrategy;
 
+    @Column(name = "supervisor_id")
+    private UUID supervisorId;
+
+    @Column(name = "description", length = 255)
+    private String description;
+
+    @Column(name = "category_codes", length = 300)
+    private String categoryCodes;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

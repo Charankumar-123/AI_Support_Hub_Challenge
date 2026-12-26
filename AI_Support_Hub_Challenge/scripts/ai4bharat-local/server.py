@@ -9,9 +9,12 @@ ASR: AI4Bharat IndicConformer (native AutoModel API) -> automatic Whisper multil
 TTS: AI4Bharat IndicParlerTTS (on CUDA GPU when authorized) -> automatic ultra-fast ungated
      VITS facebook/mms-tts-* fallback (~0.4s on CPU, supports Tamil/Hindi/Telugu/Kannada/Malayalam/etc.).
 """
+import asyncio
 import io
 import os
 import logging
+import threading
+from contextlib import asynccontextmanager
 from typing import Optional
 
 # Keep all downloaded Hugging Face & PyTorch model weights on D: drive when available
@@ -77,10 +80,46 @@ EDGE_NEURAL_VOICE_MAP = {
 }
 USE_NEURAL_EDGE_TTS = os.getenv("AI4BHARAT_USE_NEURAL_TTS", "true").lower() == "true"
 
-app = FastAPI(title="E-Desk Local AI4Bharat Speech Sidecar", version="1.2.0")
+INDIC_SCRIPT_RANGES = {
+    "hi": (0x0900, 0x097F),
+    "mr": (0x0900, 0x097F),
+    "bn": (0x0980, 0x09FF),
+    "pa": (0x0A00, 0x0A7F),
+    "gu": (0x0A80, 0x0AFF),
+    "or": (0x0B00, 0x0B7F),
+    "ta": (0x0B80, 0x0BFF),
+    "te": (0x0C00, 0x0C7F),
+    "kn": (0x0C80, 0x0CFF),
+    "ml": (0x0D00, 0x0D7F),
+}
 
+FOREIGN_SCRIPT_RANGES = (
+    (0x0400, 0x04FF),  # Cyrillic
+    (0x0590, 0x05FF),  # Hebrew
+    (0x0600, 0x06FF),  # Arabic / Urdu
+    (0x0E00, 0x0E7F),  # Thai
+    (0x3040, 0x30FF),  # Hiragana / Katakana
+    (0x4E00, 0x9FFF),  # CJK
+    (0xAC00, 0xD7AF),  # Hangul
+)
+
+INDIC_WHISPER_MODELS = {
+    "te": os.getenv("AI4BHARAT_TE_ASR", "vasista22/whisper-telugu-base"),
+    "hi": os.getenv("AI4BHARAT_HI_ASR", "vasista22/whisper-hindi-small"),
+    "ta": os.getenv("AI4BHARAT_TA_ASR", "vasista22/whisper-tamil-small"),
+    "kn": os.getenv("AI4BHARAT_KN_ASR", "vasista22/whisper-kannada-small"),
+    "gu": os.getenv("AI4BHARAT_GU_ASR", "vasista22/whisper-gujarati-small"),
+}
+PRELOAD_ASR_LANG = os.getenv("AI4BHARAT_PRELOAD_LANG", "te").strip().lower().split("-")[0]
+
+_asr_lock = threading.Lock()
 _conformer_model = None
 _whisper_pipeline = None
+_indic_whisper_cache = {}
+_base_whisper_gen_config = None
+_suppress_tokens_cache = {}
+_asr_loading = False
+_asr_error = None
 _parler_model = None
 _parler_tokenizer = None
 _parler_desc_tokenizer = None
@@ -88,30 +127,117 @@ _parler_failed = False
 _mms_cache = {}
 
 
-def load_asr():
-    global _conformer_model, _whisper_pipeline
-    if _conformer_model is not None or _whisper_pipeline is not None:
-        return
+def _has_hf_token() -> bool:
+    return bool(
+        os.getenv("HF_TOKEN")
+        or os.getenv("HUGGING_FACE_HUB_TOKEN")
+        or os.getenv("HUGGINGFACE_HUB_TOKEN")
+    )
 
-    if "indic-conformer" in ASR_MODEL_ID.lower():
-        try:
-            from transformers import AutoModel
-            log.info("Loading AI4Bharat IndicConformer %s on %s...", ASR_MODEL_ID, DEVICE)
-            _conformer_model = AutoModel.from_pretrained(ASR_MODEL_ID, trust_remote_code=True).to(DEVICE)
-            _conformer_model.eval()
-            log.info("Loaded AI4Bharat IndicConformer successfully.")
-            return
-        except Exception as exc:
-            log.warning("IndicConformer load failed (%s); falling back to %s", exc, FALLBACK_ASR_MODEL)
 
+def _load_base_whisper_gen_config():
+    global _base_whisper_gen_config
+    if _base_whisper_gen_config is not None:
+        return _base_whisper_gen_config
+    from transformers import GenerationConfig
+    try:
+        _base_whisper_gen_config = GenerationConfig.from_pretrained(FALLBACK_ASR_MODEL, local_files_only=True)
+    except Exception:
+        _base_whisper_gen_config = GenerationConfig.from_pretrained(FALLBACK_ASR_MODEL)
+    return _base_whisper_gen_config
+
+
+def _load_whisper_pipeline(model_id: str):
     from transformers import pipeline
-    log.info("Loading multilingual Whisper ASR %s on %s...", FALLBACK_ASR_MODEL, DEVICE)
-    _whisper_pipeline = pipeline(
+    log.info("Loading Whisper ASR %s on %s...", model_id, DEVICE)
+    pipe = pipeline(
         "automatic-speech-recognition",
-        model=FALLBACK_ASR_MODEL,
+        model=model_id,
         device=0 if DEVICE == "cuda" else -1,
     )
-    log.info("Loaded Whisper fallback ASR successfully.")
+    if model_id != FALLBACK_ASR_MODEL:
+        base_cfg = _load_base_whisper_gen_config()
+        pipe.model.generation_config = base_cfg
+        pipe.generation_config = base_cfg
+    log.info("Loaded Whisper ASR %s successfully.", model_id)
+    return pipe
+
+
+def _get_whisper_pipeline_for_lang(lang_iso2: str):
+    global _whisper_pipeline
+    target_model = INDIC_WHISPER_MODELS.get(lang_iso2, FALLBACK_ASR_MODEL)
+    if target_model in _indic_whisper_cache:
+        return target_model, _indic_whisper_cache[target_model]
+    with _asr_lock:
+        if target_model in _indic_whisper_cache:
+            return target_model, _indic_whisper_cache[target_model]
+        try:
+            pipe = _load_whisper_pipeline(target_model)
+            _indic_whisper_cache[target_model] = pipe
+            if _whisper_pipeline is None:
+                _whisper_pipeline = pipe
+            return target_model, pipe
+        except Exception as exc:
+            log.warning("Failed to load Indic Whisper %s (%s); falling back to %s", target_model, exc, FALLBACK_ASR_MODEL)
+            if FALLBACK_ASR_MODEL not in _indic_whisper_cache:
+                _indic_whisper_cache[FALLBACK_ASR_MODEL] = _load_whisper_pipeline(FALLBACK_ASR_MODEL)
+            if _whisper_pipeline is None:
+                _whisper_pipeline = _indic_whisper_cache[FALLBACK_ASR_MODEL]
+            return FALLBACK_ASR_MODEL, _indic_whisper_cache[FALLBACK_ASR_MODEL]
+
+
+def load_asr(lang_iso2: str = "te"):
+    global _conformer_model, _whisper_pipeline, _asr_loading, _asr_error
+    if _conformer_model is not None or _indic_whisper_cache:
+        return
+
+    with _asr_lock:
+        if _conformer_model is not None or _indic_whisper_cache:
+            return
+        _asr_loading = True
+        _asr_error = None
+        try:
+            if "indic-conformer" in ASR_MODEL_ID.lower():
+                if _has_hf_token():
+                    try:
+                        from transformers import AutoModel
+                        log.info("Loading AI4Bharat IndicConformer %s on %s...", ASR_MODEL_ID, DEVICE)
+                        _conformer_model = AutoModel.from_pretrained(ASR_MODEL_ID, trust_remote_code=True).to(DEVICE)
+                        _conformer_model.eval()
+                        log.info("Loaded AI4Bharat IndicConformer successfully.")
+                        return
+                    except Exception as exc:
+                        log.warning("IndicConformer load failed (%s); falling back to Indic Whisper", exc)
+                else:
+                    log.info("HF_TOKEN not set for gated %s; loading ungated Indic Whisper ASR directly.", ASR_MODEL_ID)
+
+            preload_model = INDIC_WHISPER_MODELS.get(lang_iso2, FALLBACK_ASR_MODEL)
+            pipe = _load_whisper_pipeline(preload_model)
+            _indic_whisper_cache[preload_model] = pipe
+            _whisper_pipeline = pipe
+        except Exception as exc:
+            _asr_error = str(exc)
+            raise
+        finally:
+            _asr_loading = False
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Pre-warm ASR model in a background worker thread so /health stays non-blocking
+    # and the first spoken turn does not stall waiting for model download/load.
+    threading.Thread(target=_safe_preload_asr, name="asr-preload", daemon=True).start()
+    yield
+
+
+def _safe_preload_asr():
+    try:
+        load_asr(PRELOAD_ASR_LANG)
+    except Exception as exc:
+        log.warning("Background ASR preload failed (will retry on request): %s", exc)
+
+
+app = FastAPI(title="E-Desk Local AI4Bharat Speech Sidecar", version="1.2.0", lifespan=lifespan)
 
 
 def synthesize_with_parler(text: str, description: str):
@@ -169,12 +295,93 @@ class TtsRequest(BaseModel):
 
 @app.get("/health")
 def health():
+    loaded_models = list(_indic_whisper_cache.keys())
     return {
         "status": "ok",
         "device": DEVICE,
-        "asrModel": ASR_MODEL_ID,
+        "asrModel": ASR_MODEL_ID if _conformer_model is not None else (loaded_models[0] if loaded_models else INDIC_WHISPER_MODELS.get(PRELOAD_ASR_LANG, FALLBACK_ASR_MODEL)),
+        "asrLoadedModels": loaded_models,
+        "asrReady": (_conformer_model is not None or bool(_indic_whisper_cache)),
+        "asrLoading": _asr_loading,
+        "asrError": _asr_error,
         "ttsModel": "facebook/mms-tts-*" if (DEVICE == "cpu" and PREFER_FAST_CPU_TTS) else TTS_MODEL_ID,
     }
+
+
+def _is_char_disallowed_for_lang(ch: str, lang_iso2: str) -> bool:
+    cp = ord(ch)
+    target_range = INDIC_SCRIPT_RANGES.get(lang_iso2)
+    if target_range and target_range[0] <= cp <= target_range[1]:
+        return False
+    for lo, hi in INDIC_SCRIPT_RANGES.values():
+        if lo <= cp <= hi:
+            return True
+    for lo, hi in FOREIGN_SCRIPT_RANGES:
+        if lo <= cp <= hi:
+            return True
+    return False
+
+
+def _get_script_suppress_tokens(lang_iso2: str, model_id: str, pipe):
+    if pipe is None:
+        return None
+    cache_key = (model_id, lang_iso2)
+    if cache_key in _suppress_tokens_cache:
+        return _suppress_tokens_cache[cache_key]
+
+    tok = pipe.tokenizer
+    base_sup = list(pipe.model.generation_config.suppress_tokens or [])
+    extra_sup = []
+    for tid in range(tok.vocab_size):
+        decoded = tok.decode([tid], skip_special_tokens=True)
+        if any(_is_char_disallowed_for_lang(ch, lang_iso2) for ch in decoded):
+            extra_sup.append(tid)
+    merged = sorted(set(base_sup + extra_sup))
+    _suppress_tokens_cache[cache_key] = merged
+    log.info("Cached %d script-restricted suppress_tokens for model=%s lang=%s", len(merged), model_id, lang_iso2)
+    return merged
+
+
+def _strip_disallowed_scripts(text: str, lang_iso2: str) -> str:
+    if not text:
+        return ""
+    cleaned = "".join(ch for ch in text if not _is_char_disallowed_for_lang(ch, lang_iso2))
+    return " ".join(cleaned.split()).strip()
+
+
+def _run_stt_blocking(audio_data: np.ndarray, sr: int, lang_iso2: str) -> str:
+    load_asr(lang_iso2)
+    transcript = ""
+    if _conformer_model is not None:
+        wav_tensor = torch.from_numpy(audio_data).unsqueeze(0).to(DEVICE)
+        with torch.no_grad():
+            transcript = str(_conformer_model(wav_tensor, lang_iso2, "ctc")).strip()
+    else:
+        model_id, pipe = _get_whisper_pipeline_for_lang(lang_iso2)
+        whisper_lang = WHISPER_LANG_MAP.get(lang_iso2, "english")
+        gen_kwargs = {
+            "language": whisper_lang,
+            "task": "transcribe",
+        }
+        # Only restrict vocab on generic multilingual Whisper; fine-tuned Indic models
+        # (e.g. vasista22/whisper-telugu-base) already decode in their target script.
+        if model_id == FALLBACK_ASR_MODEL:
+            gen_kwargs["no_repeat_ngram_size"] = 3
+            gen_kwargs["condition_on_prev_tokens"] = False
+            sup_tokens = _get_script_suppress_tokens(lang_iso2, model_id, pipe)
+            if sup_tokens:
+                gen_kwargs["suppress_tokens"] = sup_tokens
+        result = pipe(
+            {"raw": audio_data, "sampling_rate": sr},
+            generate_kwargs=gen_kwargs,
+        )
+        transcript = result.get("text", "").strip() if isinstance(result, dict) else str(result).strip()
+
+    transcript = _strip_disallowed_scripts(transcript, lang_iso2)
+    if len(transcript) > 120 and len(set(transcript.split())) <= 3:
+        log.info("STT [lang=%s] -> dropped repetition hallucination", lang_iso2)
+        return ""
+    return transcript
 
 
 @app.post("/v1/stt")
@@ -194,31 +401,7 @@ async def speech_to_text(request: Request, language: str = Query(default="hi")):
             log.info("STT [lang=%s, bytes=%d, rms=%.4f] -> skipped (silence/noise)", lang_iso2, len(audio_bytes), rms)
             return {"transcript": "", "language": lang_iso2, "provider": "AI4BHARAT_LOCAL"}
 
-        load_asr()
-        transcript = ""
-
-        if _conformer_model is not None:
-            wav_tensor = torch.from_numpy(audio_data).unsqueeze(0).to(DEVICE)
-            with torch.no_grad():
-                transcript = str(_conformer_model(wav_tensor, lang_iso2, "ctc")).strip()
-        elif _whisper_pipeline is not None:
-            whisper_lang = WHISPER_LANG_MAP.get(lang_iso2, "english")
-            result = _whisper_pipeline(
-                {"raw": audio_data, "sampling_rate": sr},
-                generate_kwargs={
-                    "language": whisper_lang,
-                    "task": "transcribe",
-                    "no_repeat_ngram_size": 3,
-                    "condition_on_prev_tokens": False,
-                },
-            )
-            transcript = result.get("text", "").strip() if isinstance(result, dict) else str(result).strip()
-
-        # Drop obvious Whisper hallucination repetition loops (e.g. same token repeated 5+ times)
-        if len(transcript) > 120 and len(set(transcript.split())) <= 3:
-            log.info("STT [lang=%s] -> dropped repetition hallucination", lang_iso2)
-            transcript = ""
-
+        transcript = await asyncio.to_thread(_run_stt_blocking, audio_data, sr, lang_iso2)
         log.info("STT [lang=%s, bytes=%d, rms=%.4f] -> \"%s\"", lang_iso2, len(audio_bytes), rms, transcript)
         return {"transcript": transcript, "language": lang_iso2, "provider": "AI4BHARAT_LOCAL"}
     except Exception as exc:
@@ -256,18 +439,21 @@ async def text_to_speech(req: TtsRequest):
             log.info("TTS Neural [lang=%s, chars=%d] -> %d MP3 bytes", lang_iso2, len(req.text), len(neural_mp3))
             return Response(content=neural_mp3, media_type="audio/mpeg")
 
-        # 2. Local GPU IndicParlerTTS or Offline CPU VITS MMS-TTS fallback
-        audio_sr = None
-        if DEVICE == "cuda" or not PREFER_FAST_CPU_TTS:
-            audio_sr = synthesize_with_parler(req.text.strip(), req.description)
-        if audio_sr is None:
-            audio_sr = synthesize_with_mms(req.text.strip(), lang_iso2)
+        # 2. Local GPU IndicParlerTTS or Offline CPU VITS MMS-TTS fallback (run off event loop)
+        def _run_local_tts():
+            audio_sr = None
+            if DEVICE == "cuda" or not PREFER_FAST_CPU_TTS:
+                audio_sr = synthesize_with_parler(req.text.strip(), req.description)
+            if audio_sr is None:
+                audio_sr = synthesize_with_mms(req.text.strip(), lang_iso2)
+            audio_arr, sr = audio_sr
+            buf = io.BytesIO()
+            sf.write(buf, audio_arr, sr, format="WAV", subtype="PCM_16")
+            return buf.getvalue()
 
-        audio_arr, sr = audio_sr
-        buf = io.BytesIO()
-        sf.write(buf, audio_arr, sr, format="WAV", subtype="PCM_16")
-        log.info("TTS Local [lang=%s, chars=%d] -> %d WAV bytes", lang_iso2, len(req.text), buf.tell())
-        return Response(content=buf.getvalue(), media_type="audio/wav")
+        wav_bytes = await asyncio.to_thread(_run_local_tts)
+        log.info("TTS Local [lang=%s, chars=%d] -> %d WAV bytes", lang_iso2, len(req.text), len(wav_bytes))
+        return Response(content=wav_bytes, media_type="audio/wav")
     except Exception as exc:
         log.exception("Local TTS failed for lang=%s", lang_iso2)
         raise HTTPException(status_code=500, detail=str(exc))

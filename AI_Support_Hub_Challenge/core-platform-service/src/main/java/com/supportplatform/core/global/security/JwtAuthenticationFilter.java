@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -40,6 +41,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Value("${platform.security.gateway-shared-secret:edesk-internal-gateway-zero-trust-token-2026}")
     private String gatewaySharedSecret;
 
+    @Autowired(required = false)
+    private TenantUserStatusCache userStatusCache;
+
     @Override
     protected void doFilterInternal(
             HttpServletRequest request,
@@ -68,10 +72,29 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         try {
-            boolean isPublicRoute = request.getRequestURI().startsWith("/api/v1/public/");
+            String requestUri = request.getRequestURI();
+            boolean isPublicRoute = requestUri.startsWith("/api/v1/public/")
+                    || requestUri.startsWith("/api/v1/conversations")
+                    || requestUri.startsWith("/api/v1/attachments")
+                    || requestUri.startsWith("/ws");
             String token = isPublicRoute ? null : extractAccessToken(request);
             if (token != null) {
                 AuthenticatedUserPrincipal principal = jwtTokenProvider.parseAndVerifyToken(token);
+
+                if ("TENANT".equalsIgnoreCase(principal.getUserScope()) && userStatusCache != null) {
+                    boolean stillActive = userStatusCache.isTenantSessionActive(
+                            principal.getOrganizationId(),
+                            principal.getTenantSchema(),
+                            principal.getUserId());
+                    if (!stillActive) {
+                        SecurityContextHolder.clearContext();
+                        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                        response.setContentType("application/json");
+                        response.getWriter().write(
+                                "{\"status\":\"ERROR\",\"success\":false,\"message\":\"Session revoked: account or organization is no longer active.\",\"httpStatus\":401,\"data\":null}");
+                        return;
+                    }
+                }
 
                 TenantContextHolder.setTenantSchema(principal.getTenantSchema());
                 MDC.put("tenantId", principal.getTenantSchema() != null ? principal.getTenantSchema() : "PUBLIC");

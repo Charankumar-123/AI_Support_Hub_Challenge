@@ -44,6 +44,9 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
   const [editingChannel, setEditingChannel] = useState<ChannelConfigDto | null>(null);
   const [editProvider, setEditProvider] = useState<string>('');
   const [editEndpoint, setEditEndpoint] = useState<string>('');
+  const [editExternalAccountId, setEditExternalAccountId] = useState<string>('');
+  const [editAllowedDomains, setEditAllowedDomains] = useState<string>('');
+  const [editApiCredential, setEditApiCredential] = useState<string>('');
   const [editWelcome, setEditWelcome] = useState<string>('');
   const [editEnabled, setEditEnabled] = useState<boolean>(true);
   const [copiedWebhook, setCopiedWebhook] = useState<boolean>(false);
@@ -52,6 +55,9 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
     setEditingChannel(ch);
     setEditProvider(ch.providerName || 'TWILIO');
     setEditEndpoint(ch.endpointAddress || '');
+    setEditExternalAccountId(ch.externalAccountId || '');
+    setEditAllowedDomains(ch.allowedDomains || '');
+    setEditApiCredential('');
     setEditWelcome(ch.welcomeMessage || '');
     setEditEnabled(ch.isEnabled);
     setBanner(null);
@@ -68,12 +74,15 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
         isEnabled: editEnabled,
         providerName: editProvider,
         endpointAddress: editEndpoint.trim() || undefined,
+        externalAccountId: editExternalAccountId.trim() || undefined,
+        allowedDomains: editAllowedDomains.trim() || undefined,
+        apiCredential: editApiCredential.trim() || undefined,
         welcomeMessage: editWelcome.trim() || editingChannel.welcomeMessage,
       });
       setBanner({
         type: 'ok',
         text: `${editingChannel.displayName} saved${editingChannel.channelType === 'TELEPHONE_CALL' || editingChannel.channelType === 'WHATSAPP'
-            ? ' & synced to global multi-tenant phone routing directory.'
+            ? ' & synced to global multi-tenant routing directory.'
             : '.'
           }`,
       });
@@ -81,6 +90,42 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
       await loadData();
     } catch (err) {
       setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save channel settings.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestChannel = async (channelType: string) => {
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await supportOrgConfigApi.testChannel(channelType);
+      setBanner({
+        type: res.data.status === 'FAILED' ? 'err' : 'ok',
+        text: `[${res.data.status}] ${res.data.message}`,
+      });
+      await loadData();
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Channel verification failed.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRotateChannelSecret = async (channelType: string) => {
+    const newSecret = window.prompt('Enter new API token / SMTP password / webhook secret (min 8 chars) to encrypt at rest:');
+    if (!newSecret || newSecret.trim().length < 8) return;
+    setSaving(true);
+    setBanner(null);
+    try {
+      const res = await supportOrgConfigApi.rotateChannelSecret(channelType, newSecret.trim());
+      setBanner({
+        type: 'ok',
+        text: `${res.data.displayName} credentials rotated & AES-256-GCM encrypted (${res.data.credentialsHint}).`,
+      });
+      await loadData();
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : 'Credential rotation failed.' });
     } finally {
       setSaving(false);
     }
@@ -214,7 +259,17 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
                 <p className="mt-1.5 truncate font-mono text-[11px] font-semibold text-slate-700">
                   {ch.endpointAddress || 'Not assigned yet'}
                 </p>
-                <div className="mt-3 flex items-center gap-2">
+                {ch.credentialsHint && (
+                  <p className="mt-0.5 font-mono text-[10px] text-emerald-800">
+                    Encrypted Key: {ch.credentialsHint}
+                  </p>
+                )}
+                {ch.allowedDomains && (
+                  <p className="mt-0.5 truncate text-[10px] text-slate-500">
+                    Domains: {ch.allowedDomains}
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     disabled={saving}
@@ -227,8 +282,24 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
                   <button
                     type="button"
                     disabled={saving}
+                    onClick={() => handleTestChannel(ch.channelType)}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-stone-50"
+                  >
+                    Test
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleRotateChannelSecret(ch.channelType)}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-stone-50"
+                  >
+                    Rotate Key
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
                     onClick={() => handleToggleChannel(ch)}
-                    className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-stone-50"
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 hover:bg-stone-50"
                   >
                     {ch.isEnabled ? 'Disable' : 'Enable'}
                   </button>
@@ -310,6 +381,42 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
                 </div>
               </div>
 
+              <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-slate-500">
+                    {editingChannel.channelType === 'WHATSAPP'
+                      ? 'Meta Phone Number ID / Account SID (optional)'
+                      : 'Allowed Website Domains (comma-separated, optional)'}
+                  </label>
+                  <input
+                    value={editingChannel.channelType === 'WHATSAPP' ? editExternalAccountId : editAllowedDomains}
+                    onChange={(e) =>
+                      editingChannel.channelType === 'WHATSAPP'
+                        ? setEditExternalAccountId(e.target.value)
+                        : setEditAllowedDomains(e.target.value)
+                    }
+                    placeholder={
+                      editingChannel.channelType === 'WHATSAPP'
+                        ? 'e.g. 10492837461920'
+                        : 'e.g. shop.abc.com, localhost:3000'
+                    }
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-slate-500">
+                    Encrypted API Token / Secret {editingChannel.credentialsHint ? `(${editingChannel.credentialsHint})` : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={editApiCredential}
+                    onChange={(e) => setEditApiCredential(e.target.value)}
+                    placeholder="Leave blank to keep existing encrypted key"
+                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+
               <div className="mt-3">
                 <label className="text-[11px] font-bold uppercase text-slate-500">Welcome Greeting</label>
                 <input
@@ -337,10 +444,34 @@ export const WorkspaceIntegrationsChannelsTab: React.FC<Props> = ({
                     </button>
                   </div>
                   <p className="mt-1 font-mono text-[11px] text-emerald-900 break-all">
-                    POST /api/v1/voice/public/twilio/incoming
+                    POST /api/v1/voice/public/twilio/incoming · POST /api/v1/voice/public/exotel/incoming
                   </p>
                   <p className="mt-1 text-[11px] text-emerald-800">
-                    Point all your Twilio numbers to this single webhook URL—E-Desk automatically routes each incoming call using the dialed <code className="font-mono">To</code> number above.
+                    Point Twilio/Exotel numbers here—calls route automatically via dialed <code className="font-mono">To</code> number. Requires <code className="font-mono">TWILIO_AUTH_TOKEN</code> &amp; <code className="font-mono">PLATFORM_VOICE_PUBLIC_WS_BASE_URL</code>.
+                  </p>
+                </div>
+              )}
+
+              {editingChannel.channelType === 'WHATSAPP' && (
+                <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
+                  <p className="font-bold text-emerald-950">WhatsApp Webhook &amp; Provider Env Configuration</p>
+                  <p className="mt-1 font-mono text-[11px] text-emerald-900 break-all">
+                    GET/POST /api/v1/public/webhooks/{tenantKey}/whatsapp
+                  </p>
+                  <p className="mt-1 text-[11px] text-emerald-800">
+                    Supports Twilio WhatsApp (<code className="font-mono">TWILIO_ACCOUNT_SID</code>, <code className="font-mono">TWILIO_AUTH_TOKEN</code>, <code className="font-mono">TWILIO_WHATSAPP_NUMBER</code>) or Meta Cloud API (<code className="font-mono">WHATSAPP_PROVIDER=META</code>, <code className="font-mono">WHATSAPP_CLOUD_ACCESS_TOKEN</code>, <code className="font-mono">WHATSAPP_PHONE_NUMBER_ID</code>, <code className="font-mono">WHATSAPP_VERIFY_TOKEN</code>).
+                  </p>
+                </div>
+              )}
+
+              {editingChannel.channelType === 'EMAIL' && (
+                <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
+                  <p className="font-bold text-emerald-950">Inbound Email Webhook &amp; Outbound SMTP Configuration</p>
+                  <p className="mt-1 font-mono text-[11px] text-emerald-900 break-all">
+                    POST /api/v1/public/webhooks/{tenantKey}/email
+                  </p>
+                  <p className="mt-1 text-[11px] text-emerald-800">
+                    Accepts JSON, SendGrid <code className="font-mono">multipart/form-data</code>, and Mailgun form webhooks (matches <code className="font-mono">[TKT-xxxxx]</code> automatically). For live outbound email replies &amp; OTPs, set <code className="font-mono">EMAIL_PROVIDER=SMTP</code> (Gmail App Password: <code className="font-mono">EMAIL_SMTP_HOST</code>, <code className="font-mono">EMAIL_SMTP_PORT=465</code>, <code className="font-mono">EMAIL_SMTP_USERNAME</code>, <code className="font-mono">EMAIL_SMTP_PASSWORD</code>) or <code className="font-mono">BREVO</code> / <code className="font-mono">RESEND</code> / <code className="font-mono">SENDGRID</code> with <code className="font-mono">EMAIL_API_KEY</code> and <code className="font-mono">EMAIL_FROM_ADDRESS</code>.
                   </p>
                 </div>
               )}

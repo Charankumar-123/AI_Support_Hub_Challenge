@@ -54,6 +54,9 @@ public class AuthService {
             long refreshTokenValiditySeconds
     ) {}
 
+    private static final int MAX_FAILED_LOGIN_ATTEMPTS = 5;
+    private static final long ACCOUNT_LOCKOUT_MINUTES = 15L;
+
     public IssuedAuthSession platformLogin(PlatformLoginRequestDto request) {
         PlatformUserEntity user = platformUserRepository.findByEmailIgnoreCase(request.getEmail().trim())
                 .orElseThrow(() -> new ApiException("Invalid email or password.", HttpStatus.UNAUTHORIZED));
@@ -61,10 +64,21 @@ public class AuthService {
         if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
             throw new ApiException("Platform account is currently '" + user.getStatus() + "'.", HttpStatus.FORBIDDEN);
         }
+        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(Instant.now())) {
+            throw new ApiException("Account temporarily locked due to repeated failed login attempts. Try again later.", HttpStatus.LOCKED);
+        }
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+            int attempts = (user.getFailedLoginAttempts() != null ? user.getFailedLoginAttempts() : 0) + 1;
+            user.setFailedLoginAttempts(attempts);
+            if (attempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+                user.setLockedUntil(Instant.now().plus(ACCOUNT_LOCKOUT_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
+            }
+            platformUserRepository.save(user);
             throw new ApiException("Invalid email or password.", HttpStatus.UNAUTHORIZED);
         }
 
+        user.setFailedLoginAttempts(0);
+        user.setLockedUntil(null);
         user.setLastLoginAt(Instant.now());
         platformUserRepository.save(user);
 
@@ -94,13 +108,24 @@ public class AuthService {
             TenantUserEntity user = tenantUserRepository.findByEmailIgnoreCase(request.getEmail().trim())
                     .orElseThrow(() -> new ApiException("Invalid email or password.", HttpStatus.UNAUTHORIZED));
 
+            if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(Instant.now())) {
+                throw new ApiException("Account temporarily locked due to repeated failed login attempts. Try again later.", HttpStatus.LOCKED);
+            }
             if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+                int attempts = (user.getFailedLoginAttempts() != null ? user.getFailedLoginAttempts() : 0) + 1;
+                user.setFailedLoginAttempts(attempts);
+                if (attempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+                    user.setLockedUntil(Instant.now().plus(ACCOUNT_LOCKOUT_MINUTES, java.time.temporal.ChronoUnit.MINUTES));
+                }
+                tenantUserRepository.save(user);
                 throw new ApiException("Invalid email or password.", HttpStatus.UNAUTHORIZED);
             }
             if (!"ACTIVE".equalsIgnoreCase(user.getStatus())) {
-                throw new ApiException("User account is not active.", HttpStatus.FORBIDDEN);
+                throw new ApiException("User account is not active (" + user.getStatus() + ").", HttpStatus.FORBIDDEN);
             }
 
+            user.setFailedLoginAttempts(0);
+            user.setLockedUntil(null);
             user.setLastLoginAt(Instant.now());
             tenantUserRepository.save(user);
             principal = buildTenantPrincipal(user, org);
@@ -172,6 +197,11 @@ public class AuthService {
 
         OrganizationEntity org = organizationRepository.findById(principal.getOrganizationId())
                 .orElseThrow(() -> new ApiException("Organization not found.", HttpStatus.NOT_FOUND));
+        if (!"ACTIVE".equalsIgnoreCase(org.getStatus())) {
+            throw new ApiException(
+                    "Organization '" + org.getName() + "' is currently " + org.getStatus() + ".",
+                    HttpStatus.FORBIDDEN);
+        }
         String roleCode = principal.getRoles() != null && !principal.getRoles().isEmpty()
                 ? principal.getRoles().get(0) : "SUPPORT_AGENT";
         // TenantContextHolder is already set to org.getTenantSchema() by JwtAuthenticationFilter

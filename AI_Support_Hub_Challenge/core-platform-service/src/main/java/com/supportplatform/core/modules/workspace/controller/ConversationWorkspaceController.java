@@ -28,7 +28,7 @@ public class ConversationWorkspaceController {
     private final ConversationWorkspaceService conversationService;
 
     @GetMapping
-    @PreAuthorize("hasAuthority('FUNC_TICKET_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
+    @PreAuthorize("hasAuthority('FUNC_TICKET_QUEUE_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
     public ResponseEntity<APIResponse<PagedResponse<ConversationSummaryDto>>> listConversations(
             @RequestParam(required = false) String channelType,
             @RequestParam(required = false) String resolutionType,
@@ -39,7 +39,7 @@ public class ConversationWorkspaceController {
     }
 
     @GetMapping("/{conversationId}")
-    @PreAuthorize("hasAuthority('FUNC_TICKET_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
+    @PreAuthorize("hasAuthority('FUNC_TICKET_QUEUE_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
     public ResponseEntity<APIResponse<ConversationDetailDto>> getConversationDetail(
             @PathVariable UUID conversationId) {
         var result = conversationService.getConversationDetail(conversationId);
@@ -47,7 +47,7 @@ public class ConversationWorkspaceController {
     }
 
     @PostMapping("/{conversationId}/summarize")
-    @PreAuthorize("hasAuthority('FUNC_TICKET_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
+    @PreAuthorize("hasAuthority('FUNC_TICKET_QUEUE_VIEW') or hasAuthority('FUNC_ORG_OVERVIEW_VIEW')")
     public ResponseEntity<APIResponse<ConversationDetailDto>> regenerateSummary(
             @PathVariable UUID conversationId) {
         var result = conversationService.regenerateSummary(conversationId);

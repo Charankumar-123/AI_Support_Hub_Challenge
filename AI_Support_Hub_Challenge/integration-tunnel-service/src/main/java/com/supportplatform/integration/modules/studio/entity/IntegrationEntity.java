@@ -46,6 +46,15 @@ public class IntegrationEntity {
     @Column(name = "health_status", nullable = false, length = 40)
     private String healthStatus;
 
+    @Column(name = "base_url", length = 500)
+    private String baseUrl;
+
+    @Column(name = "auth_header_name", length = 80)
+    private String authHeaderName;
+
+    @Column(name = "secret_reference", length = 255)
+    private String secretReference;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;

@@ -149,14 +149,33 @@ public class ConversationWorkspaceService {
 
         List<ConversationMessageDto> messages = messageRepository.findByConversationIdOrderByCreatedAtAsc(conversationId)
                 .stream()
-                .map(m -> ConversationMessageDto.builder()
-                        .id(m.getId())
-                        .senderType(m.getSenderType())
-                        .senderName(m.getSenderName())
-                        .channelType(m.getChannelType())
-                        .content(m.getContent())
-                        .createdAtUtc(m.getCreatedAt() != null ? m.getCreatedAt().toString() : null)
-                        .build())
+                .map(m -> {
+                    List<Map<String, Object>> sources = null;
+                    Double conf = null;
+                    if (m.getMetadataJson() != null && !m.getMetadataJson().isBlank()) {
+                        try {
+                            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(m.getMetadataJson());
+                            if (node.has("sources") && node.get("sources").isArray()) {
+                                sources = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(
+                                        node.get("sources"),
+                                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
+                            }
+                            if (node.has("confidenceScore") && node.get("confidenceScore").isNumber()) {
+                                conf = node.get("confidenceScore").asDouble();
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    return ConversationMessageDto.builder()
+                            .id(m.getId())
+                            .senderType(m.getSenderType())
+                            .senderName(m.getSenderName())
+                            .channelType(m.getChannelType())
+                            .content(m.getContent())
+                            .sources(sources)
+                            .confidenceScore(conf)
+                            .createdAtUtc(m.getCreatedAt() != null ? m.getCreatedAt().toString() : null)
+                            .build();
+                })
                 .toList();
 
         List<ConversationToolCallDto> toolCalls = toolCallRepository.findByConversationIdOrderByCreatedAtAsc(conversationId)
@@ -247,8 +266,10 @@ public class ConversationWorkspaceService {
                                 .customerId(conv.getCustomerId())
                                 .conversationId(conversationId)
                                 .departmentId(dept.getId())
+                                .categoryCode("GENERAL")
+                                .sourceChannel(conv.getChannelType() != null ? conv.getChannelType() : "WEB_TEXT_CHAT")
                                 .priority("HIGH")
-                                .status("NEW")
+                                .status("OPEN")
                                 .subject(subject)
                                 .build());
                         conv.setAiHandled(false);
@@ -342,6 +363,10 @@ public class ConversationWorkspaceService {
                 .channelType(c.getChannelType())
                 .status(c.getStatus())
                 .aiHandled(Boolean.TRUE.equals(c.getAiHandled()))
+                .ownershipState(c.getOwnershipState() != null && !c.getOwnershipState().isBlank()
+                        ? c.getOwnershipState()
+                        : (Boolean.TRUE.equals(c.getAiHandled()) ? "AI_ACTIVE" : "HUMAN_REQUESTED"))
+                .assignedAgentId(c.getAssignedAgentId())
                 .summary(c.getSummary())
                 .detectedIntent(c.getDetectedIntent())
                 .sentiment(c.getSentiment() != null ? c.getSentiment() : "NEUTRAL")

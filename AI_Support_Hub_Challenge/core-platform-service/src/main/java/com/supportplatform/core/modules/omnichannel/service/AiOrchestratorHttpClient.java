@@ -123,6 +123,20 @@ public class AiOrchestratorHttpClient {
             String channel,
             boolean customerVerified,
             List<Map<String, String>> history) {
+        return orchestrateTurn(tenantSchema, conversationId, customerMessage, customerName,
+                channel, customerVerified, history, null, null);
+    }
+
+    public Optional<AiTurnResult> orchestrateTurn(
+            String tenantSchema,
+            UUID conversationId,
+            String customerMessage,
+            String customerName,
+            String channel,
+            boolean customerVerified,
+            List<Map<String, String>> history,
+            ToolCallResult preExecutedToolCall,
+            String verifiedExternalContext) {
         try {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("conversationId", conversationId);
@@ -131,6 +145,12 @@ public class AiOrchestratorHttpClient {
             payload.put("channel", channel);
             payload.put("customerVerified", customerVerified);
             payload.put("history", history);
+            if (preExecutedToolCall != null) {
+                payload.put("preExecutedToolCall", preExecutedToolCall);
+            }
+            if (verifiedExternalContext != null && !verifiedExternalContext.isBlank()) {
+                payload.put("verifiedExternalContext", verifiedExternalContext);
+            }
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(resolveAiBaseUrl() + "/api/v1/ai/internal/orchestrate"))
@@ -156,6 +176,24 @@ public class AiOrchestratorHttpClient {
                             .latencyMs(toolNode.path("latencyMs").asInt(0))
                             .build();
                 }
+                List<RagSourceItem> parsedSources = new java.util.ArrayList<>();
+                JsonNode sourcesNode = data.path("sourcesUsed");
+                if (sourcesNode != null && sourcesNode.isArray()) {
+                    for (JsonNode sn : sourcesNode) {
+                        parsedSources.add(RagSourceItem.builder()
+                                .documentId(sn.path("documentId").asText(null))
+                                .title(sn.path("title").asText(""))
+                                .sourceType(sn.path("sourceType").asText("KNOWLEDGE_BASE"))
+                                .versionNumber(sn.path("versionNumber").asInt(1))
+                                .sectionHeading(sn.path("sectionHeading").asText(null))
+                                .snippet(sn.path("snippet").asText(""))
+                                .score(sn.path("score").asDouble(0.0))
+                                .build());
+                    }
+                }
+                Double confScore = data.hasNonNull("confidenceScore") ? data.path("confidenceScore").asDouble() : null;
+                Boolean lowConf = data.hasNonNull("lowConfidence") ? data.path("lowConfidence").asBoolean() : null;
+                Boolean clarif = data.hasNonNull("clarificationNeeded") ? data.path("clarificationNeeded").asBoolean() : null;
                 return Optional.of(AiTurnResult.builder()
                         .replyText(data.path("replyText").asText())
                         .providerUsed(data.path("providerUsed").asText("OLLAMA"))
@@ -168,6 +206,10 @@ public class AiOrchestratorHttpClient {
                         .recommendedTicketPriority(data.path("recommendedTicketPriority").asText("MEDIUM"))
                         .recommendedResolutionType(data.path("recommendedResolutionType").asText("RESOLVED_BY_AI"))
                         .rollingSummary(data.path("rollingSummary").asText(""))
+                        .sourcesUsed(parsedSources)
+                        .confidenceScore(confScore)
+                        .lowConfidence(lowConf)
+                        .clarificationNeeded(clarif)
                         .executedToolCall(toolResult)
                         .build());
             }
@@ -227,6 +269,18 @@ public class AiOrchestratorHttpClient {
 
     @Data
     @Builder
+    public static class RagSourceItem {
+        private String documentId;
+        private String title;
+        private String sourceType;
+        private Integer versionNumber;
+        private String sectionHeading;
+        private String snippet;
+        private double score;
+    }
+
+    @Data
+    @Builder
     public static class AiTurnResult {
         private String replyText;
         private String providerUsed;
@@ -239,6 +293,10 @@ public class AiOrchestratorHttpClient {
         private String recommendedTicketPriority;
         private String recommendedResolutionType;
         private String rollingSummary;
+        private List<RagSourceItem> sourcesUsed;
+        private Double confidenceScore;
+        private Boolean lowConfidence;
+        private Boolean clarificationNeeded;
         private ToolCallResult executedToolCall;
     }
 

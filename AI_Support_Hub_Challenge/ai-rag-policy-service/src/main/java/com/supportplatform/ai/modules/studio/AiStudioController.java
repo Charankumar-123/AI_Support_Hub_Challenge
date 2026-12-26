@@ -9,6 +9,7 @@ import com.supportplatform.ai.modules.studio.AiStudioDtos.UpdateToolPolicyReques
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -18,7 +19,9 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.Map;
 import java.util.UUID;
@@ -78,6 +81,63 @@ public class AiStudioController {
             @Valid @RequestBody CreateKnowledgeDocRequestDto req) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(AiStudioDtos.ok("Knowledge document indexed & published.", 201, studioService.createDocument(principal, req)));
+    }
+
+    @PostMapping(value = "/knowledge/documents/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasAuthority('FUNC_KB_DOCUMENT_MANAGE')")
+    public ResponseEntity<Map<String, Object>> uploadDocument(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "title", required = false) String title,
+            @RequestParam(value = "sourceType", required = false) String sourceType,
+            @RequestParam(value = "visibilityScope", required = false) String visibilityScope) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(AiStudioDtos.ok("Document parsed, chunked, embedded & published.", 201,
+                        studioService.uploadDocumentFile(principal, file, title, sourceType, visibilityScope, null)));
+    }
+
+    @GetMapping("/knowledge/documents/{docId}/versions")
+    @PreAuthorize("hasAuthority('FUNC_KB_DOCUMENT_VIEW')")
+    public ResponseEntity<Map<String, Object>> listDocumentVersions(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @PathVariable UUID docId) {
+        return ResponseEntity.ok(AiStudioDtos.ok("Knowledge document versions loaded.", 200,
+                studioService.listDocumentVersions(principal, docId)));
+    }
+
+    @PostMapping("/knowledge/documents/{docId}/versions")
+    @PreAuthorize("hasAuthority('FUNC_KB_DOCUMENT_MANAGE')")
+    public ResponseEntity<Map<String, Object>> publishDocumentNewVersion(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @PathVariable UUID docId,
+            @Valid @RequestBody CreateKnowledgeDocRequestDto req) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(AiStudioDtos.ok("New knowledge document version published.", 201,
+                        studioService.publishDocumentNewVersion(principal, docId, req, null)));
+    }
+
+    @PostMapping(value = "/knowledge/documents/{docId}/upload-version", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasAuthority('FUNC_KB_DOCUMENT_MANAGE')")
+    public ResponseEntity<Map<String, Object>> uploadDocumentNewVersion(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @PathVariable UUID docId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "title", required = false) String title,
+            @RequestParam(value = "sourceType", required = false) String sourceType,
+            @RequestParam(value = "visibilityScope", required = false) String visibilityScope) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(AiStudioDtos.ok("Uploaded file as new knowledge document version.", 201,
+                        studioService.uploadDocumentFile(principal, file, title, sourceType, visibilityScope, docId)));
+    }
+
+    @PostMapping("/knowledge/documents/{docId}/rollback/{versionNumber}")
+    @PreAuthorize("hasAuthority('FUNC_KB_DOCUMENT_MANAGE')")
+    public ResponseEntity<Map<String, Object>> rollbackDocumentVersion(
+            @AuthenticationPrincipal TenantJwtPrincipal principal,
+            @PathVariable UUID docId,
+            @PathVariable int versionNumber) {
+        return ResponseEntity.ok(AiStudioDtos.ok("Rolled back knowledge document to v" + versionNumber + ".", 200,
+                studioService.rollbackDocumentVersion(principal, docId, versionNumber)));
     }
 
     @PatchMapping("/knowledge/documents/{docId}/status")

@@ -97,6 +97,13 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
         AtomicLong turnGeneration = new AtomicLong(0);
         AtomicReference<LiveSttSession> liveSttRef = new AtomicReference<>();
 
+        ctx.setBrowserSession(isBrowser);
+        ctx.setTransportAudioEncoding(adapter.audioEncoding());
+        ctx.setTransportSampleRate(adapter.sampleRate());
+        ctx.setTurnGenerationRef(turnGeneration);
+        ctx.setOutboundFrameEmitter(outboundSink::tryEmitNext);
+        ctx.setOutboundAudioEncoder(audioBytes -> adapter.encodeOutboundAudio(ctx.getStreamSid(), audioBytes));
+
         Mono<Void> inbound = session.receive()
                 .map(WebSocketMessage::getPayloadAsText)
                 .publishOn(Schedulers.boundedElastic())
@@ -141,7 +148,7 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
 
                 // Open live STT session via SttProviderFactory (Deepgram WS for English, VAD-buffered Indic for AI4Bharat/Sarvam/Bhashini)
                 if (isBrowser) {
-                    LiveSttSession liveStt = openLiveSttSession(ctx, adapter, true, sink, turnGeneration);
+                    LiveSttSession liveStt = openLiveSttSession(ctx, adapter, true, sink, turnGeneration, liveSttRef);
                     if (liveStt != null && liveStt.isOpen()) {
                         liveSttRef.set(liveStt);
                     }
@@ -158,24 +165,19 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
             }
             case SET_LANGUAGE -> {
                 if (event.getLanguageCode() != null && !event.getLanguageCode().isBlank()) {
-                    String newLang = event.getLanguageCode().trim();
-                    ctx.setPreferredLanguage(newLang);
-                    log.info("Switched live voice session {} language to {}", ctx.getCallSessionId(), newLang);
-                    if (isBrowser) {
-                        LiveSttSession prev = liveSttRef.getAndSet(null);
-                        if (prev != null) prev.close();
-                        LiveSttSession next = openLiveSttSession(ctx, adapter, true, sink, turnGeneration);
-                        if (next != null && next.isOpen()) {
-                            liveSttRef.set(next);
-                        }
-                        sink.tryEmitNext(safeJson(Map.of("event", "language_updated", "language", newLang)));
-                    }
+                    switchSessionLanguage(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef,
+                            event.getLanguageCode().trim());
                 }
             }
             case PCM_CHUNK -> {
                 LiveSttSession liveStt = liveSttRef.get();
                 if (liveStt != null && liveStt.isOpen() && event.getAudioPayload() != null) {
-                    liveStt.sendPcmAudio(event.getAudioPayload());
+                    if (ctx.getState() == VoiceSessionState.LISTENING) {
+                        liveStt.sendPcmAudio(event.getAudioPayload());
+                    } else {
+                        // Drop trailing echo/noise while STT or AI response is in-flight
+                        liveStt.resetTurnBuffer();
+                    }
                 }
             }
             case BARGE_IN -> {
@@ -183,6 +185,10 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
                 turnGeneration.incrementAndGet();
                 if (ctx.getState() == VoiceSessionState.SPEAKING && ctx.getLastSpokenPrefix() != null && !ctx.getLastSpokenPrefix().isBlank()) {
                     ctx.setInterruptedMidTurn(true);
+                }
+                LiveSttSession currentStt = liveSttRef.get();
+                if (currentStt != null) {
+                    currentStt.resetTurnBuffer();
                 }
                 ctx.setState(VoiceSessionState.LISTENING);
                 if (!isBrowser) {
@@ -203,7 +209,7 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
                             sink.tryEmitNext(safeJson(Map.of("event", "user_transcript", "text", transcript)));
                         }
                         long gen = turnGeneration.incrementAndGet();
-                        runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, gen, transcript);
+                        runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef, gen, transcript);
                     } else if (isBrowser) {
                         sink.tryEmitNext(safeJson(Map.of("event", "no_speech")));
                     }
@@ -211,7 +217,7 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
             }
             case USER_TRANSCRIPT -> {
                 long gen = turnGeneration.incrementAndGet();
-                runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, gen, event.getTranscriptText());
+                runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef, gen, event.getTranscriptText());
             }
             case DTMF_DIGIT -> {
                 var outcome = stateMachine.appendDtmfDigit(ctx, event.getDtmfDigit());
@@ -245,7 +251,8 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
             VoiceTransportAdapter adapter,
             boolean isBrowser,
             Sinks.Many<String> sink,
-            AtomicLong turnGeneration) {
+            AtomicLong turnGeneration,
+            AtomicReference<LiveSttSession> liveSttRef) {
         String lang = ctx.getPreferredLanguage() != null ? ctx.getPreferredLanguage() : "en";
         SpeechToTextStrategy resolved = sttProviderFactory.resolveForLanguage(lang);
         if (resolved == null || !resolved.isConfigured()) {
@@ -265,7 +272,7 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
                         sink.tryEmitNext(safeJson(Map.of("event", "user_transcript", "text", finalUtterance)));
                         long gen = turnGeneration.incrementAndGet();
                         CompletableFuture.runAsync(() ->
-                                runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, gen, finalUtterance));
+                                runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef, gen, finalUtterance));
                     }
             );
         }
@@ -275,10 +282,11 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
                 ctx::getPreferredLanguage,
                 finalUtterance -> {
                     log.info("{} STT utterance ({}): \"{}\"", resolved.providerName(), ctx.getPreferredLanguage(), finalUtterance);
+                    ctx.setState(VoiceSessionState.THINKING);
                     sink.tryEmitNext(safeJson(Map.of("event", "user_transcript", "text", finalUtterance)));
                     long gen = turnGeneration.incrementAndGet();
                     CompletableFuture.runAsync(() ->
-                            runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, gen, finalUtterance));
+                            runStreamingLlmToTtsTurn(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef, gen, finalUtterance));
                 });
     }
 
@@ -335,14 +343,76 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
         };
     }
 
+    private void switchSessionLanguage(
+            VoiceSessionContext ctx,
+            VoiceTransportAdapter adapter,
+            boolean isBrowser,
+            Sinks.Many<String> sink,
+            AtomicLong turnGeneration,
+            AtomicReference<LiveSttSession> liveSttRef,
+            String newLang) {
+        if (newLang == null || newLang.isBlank() || newLang.equalsIgnoreCase(ctx.getPreferredLanguage())) {
+            return;
+        }
+        ctx.setPreferredLanguage(newLang);
+        log.info("Switched live voice session {} language to {}", ctx.getCallSessionId(), newLang);
+        if (isBrowser) {
+            LiveSttSession next = openLiveSttSession(ctx, adapter, true, sink, turnGeneration, liveSttRef);
+            if (next != null && next.isOpen()) {
+                LiveSttSession prev = liveSttRef.getAndSet(next);
+                if (prev != null) prev.close();
+            }
+            sink.tryEmitNext(safeJson(Map.of("event", "language_updated", "language", newLang)));
+        }
+    }
+
+    private String detectExplicitLanguageSwitch(String text) {
+        if (text == null || text.isBlank()) return null;
+        String lower = text.toLowerCase();
+        boolean cue = lower.contains("speak ") || lower.contains("talk ") || lower.contains("switch ")
+                || lower.contains("reply ") || lower.contains("respond ") || lower.contains("in ");
+        if (!cue) return null;
+        if (lower.contains("telugu")) return "te-IN";
+        if (lower.contains("hindi")) return "hi-IN";
+        if (lower.contains("tamil")) return "ta-IN";
+        if (lower.contains("kannada")) return "kn-IN";
+        if (lower.contains("malayalam")) return "ml-IN";
+        if (lower.contains("marathi")) return "mr-IN";
+        if (lower.contains("bengali") || lower.contains("bangla")) return "bn-IN";
+        if (lower.contains("gujarati")) return "gu-IN";
+        if (lower.contains("punjabi")) return "pa-IN";
+        if (lower.contains("english") && (lower.contains("switch to english")
+                || lower.contains("speak english") || lower.contains("in english"))) {
+            return "en";
+        }
+        return null;
+    }
+
     private void runStreamingLlmToTtsTurn(
             VoiceSessionContext ctx,
             VoiceTransportAdapter adapter,
             boolean isBrowser,
             Sinks.Many<String> sink,
             AtomicLong turnGeneration,
+            AtomicReference<LiveSttSession> liveSttRef,
             long myGen,
             String transcriptText) {
+        if ("HUMAN_ACTIVE".equalsIgnoreCase(ctx.getOwnershipState())) {
+            stateMachine.forwardCustomerSpeechOnlyDuringHumanTakeover(ctx, transcriptText);
+            if (isBrowser && ctx.getConversationId() != null) {
+                sink.tryEmitNext(safeJson(Map.of(
+                        "event", "ownership_changed",
+                        "ownershipState", "HUMAN_ACTIVE",
+                        "activeAgentName", ctx.getActiveAgentName() != null ? ctx.getActiveAgentName() : "Support Specialist",
+                        "conversationId", ctx.getConversationId()
+                )));
+            }
+            return;
+        }
+        String switchedLang = detectExplicitLanguageSwitch(transcriptText);
+        if (switchedLang != null) {
+            switchSessionLanguage(ctx, adapter, isBrowser, sink, turnGeneration, liveSttRef, switchedLang);
+        }
         AtomicInteger chunkIdx = new AtomicInteger(0);
         String lang = ctx.getPreferredLanguage() != null ? ctx.getPreferredLanguage() : "en";
         boolean ttsReady = ttsProviderFactory.hasAnyConfiguredProvider();
@@ -439,6 +509,8 @@ public class VoiceMediaStreamWebSocketHandler implements WebSocketHandler {
             doneFrame.put("ttsProvider", (ttsReady && activeTts != null) ? activeTts.providerName() : "BROWSER_FALLBACK");
             doneFrame.put("verificationLevel", outcome.verificationLevel());
             doneFrame.put("conversationState", outcome.conversationState());
+            doneFrame.put("ownershipState", ctx.getOwnershipState());
+            doneFrame.put("conversationId", outcome.conversationId() != null ? outcome.conversationId() : ctx.getConversationId());
             doneFrame.put("ticketNumber", outcome.ticketNumber());
             sink.tryEmitNext(safeJson(doneFrame));
             if (outcome.shouldEndCall()) {

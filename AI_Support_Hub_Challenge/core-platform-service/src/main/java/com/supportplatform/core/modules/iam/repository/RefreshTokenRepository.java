@@ -21,4 +21,8 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity
     @Modifying
     @Query("UPDATE RefreshTokenEntity r SET r.revokedAt = :now WHERE r.userId = :userId AND r.userScope = :scope AND r.revokedAt IS NULL")
     int revokeAllForUser(@Param("userId") UUID userId, @Param("scope") String scope, @Param("now") Instant now);
+
+    @Modifying
+    @Query("UPDATE RefreshTokenEntity r SET r.revokedAt = :now WHERE r.organizationId = :orgId AND r.revokedAt IS NULL")
+    int revokeAllForOrganization(@Param("orgId") UUID orgId, @Param("now") Instant now);
 }

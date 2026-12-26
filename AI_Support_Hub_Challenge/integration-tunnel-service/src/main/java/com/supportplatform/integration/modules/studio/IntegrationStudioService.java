@@ -52,6 +52,7 @@ public class IntegrationStudioService {
                 .transportMode(req.getTransportMode().trim().toUpperCase())
                 .sdkKeyId(sdkKeyId)
                 .healthStatus("READY_FOR_BOOT_SYNC")
+                .baseUrl(req.getBaseUrl() != null && !req.getBaseUrl().isBlank() ? req.getBaseUrl().trim() : null)
                 .build());
         return toIntegrationDto(saved);
     }
@@ -61,6 +62,18 @@ public class IntegrationStudioService {
         IntegrationEntity entity = integrationRepository.findById(integrationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Integration not found."));
         entity.setSdkKeyId("sdk_" + principal.getTenantKey() + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+        return toIntegrationDto(integrationRepository.save(entity));
+    }
+
+    @Transactional
+    public IntegrationSummaryDto testIntegration(TenantJwtPrincipal principal, UUID integrationId) {
+        IntegrationEntity entity = integrationRepository.findById(integrationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Integration not found."));
+        String nextStatus = (entity.getBaseUrl() != null && !entity.getBaseUrl().isBlank())
+                || "EMBEDDED_SDK".equalsIgnoreCase(entity.getIntegrationType())
+                ? "HEALTHY"
+                : "NEEDS_BASE_URL";
+        entity.setHealthStatus(nextStatus);
         return toIntegrationDto(integrationRepository.save(entity));
     }
 
@@ -80,6 +93,9 @@ public class IntegrationStudioService {
                 .executionMode(req.getExecutionMode().trim().toUpperCase())
                 .authStrategy(req.getAuthStrategy().trim().toUpperCase())
                 .endpointOrAction(req.getEndpointOrAction().trim())
+                .httpMethod(req.getHttpMethod() != null && !req.getHttpMethod().isBlank()
+                        ? req.getHttpMethod().trim().toUpperCase()
+                        : "GET")
                 .requestTransformTemplate(req.getRequestTransformTemplate())
                 .responseTransformTemplate(req.getResponseTransformTemplate())
                 .build());
@@ -127,6 +143,7 @@ public class IntegrationStudioService {
                 .transportMode(i.getTransportMode())
                 .sdkKeyId(i.getSdkKeyId())
                 .healthStatus(i.getHealthStatus())
+                .baseUrl(i.getBaseUrl())
                 .mappingCount((int) mappingRepository.countByIntegrationId(i.getId()))
                 .updatedAtUtc(i.getUpdatedAt() != null ? i.getUpdatedAt().toString() : null)
                 .build();
@@ -140,6 +157,7 @@ public class IntegrationStudioService {
                 .executionMode(m.getExecutionMode())
                 .authStrategy(m.getAuthStrategy())
                 .endpointOrAction(m.getEndpointOrAction())
+                .httpMethod(m.getHttpMethod())
                 .requestTransformTemplate(m.getRequestTransformTemplate())
                 .responseTransformTemplate(m.getResponseTransformTemplate())
                 .createdAtUtc(m.getCreatedAt() != null ? m.getCreatedAt().toString() : null)

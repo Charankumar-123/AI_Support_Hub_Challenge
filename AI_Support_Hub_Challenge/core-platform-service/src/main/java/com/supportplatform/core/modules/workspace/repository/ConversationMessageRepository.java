@@ -11,6 +11,7 @@ import java.util.UUID;
 
 public interface ConversationMessageRepository extends JpaRepository<ConversationMessageEntity, UUID> {
     List<ConversationMessageEntity> findByConversationIdOrderByCreatedAtAsc(UUID conversationId);
+    List<ConversationMessageEntity> findByConversationIdInOrderByCreatedAtAsc(Collection<UUID> conversationIds);
     long countByConversationId(UUID conversationId);
 
     @Query("SELECT m.conversationId, COUNT(m) FROM ConversationMessageEntity m WHERE m.conversationId IN :conversationIds GROUP BY m.conversationId")

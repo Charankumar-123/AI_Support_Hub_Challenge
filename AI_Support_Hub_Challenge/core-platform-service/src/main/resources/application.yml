@@ -19,6 +19,31 @@ spring:
     open-in-view: false
 
 platform:
+  channels:
+    webhook-shared-secret: ${OMNICHANNEL_WEBHOOK_SECRET:}
+    email:
+      provider: ${EMAIL_PROVIDER:SANDBOX}
+      api-key: ${EMAIL_API_KEY:}
+      from-address: ${EMAIL_FROM_ADDRESS:support@localhost}
+      auto-ack-enabled: ${EMAIL_AUTO_ACK_ENABLED:true}
+      smtp:
+        host: ${EMAIL_SMTP_HOST:smtp.gmail.com}
+        port: ${EMAIL_SMTP_PORT:465}
+        username: ${EMAIL_SMTP_USERNAME:}
+        password: ${EMAIL_SMTP_PASSWORD:}
+    whatsapp:
+      provider: ${WHATSAPP_PROVIDER:SANDBOX}
+      twilio:
+        account-sid: ${TWILIO_ACCOUNT_SID:}
+        auth-token: ${TWILIO_AUTH_TOKEN:}
+        from-number: ${TWILIO_WHATSAPP_NUMBER:}
+      meta:
+        verify-token: ${WHATSAPP_VERIFY_TOKEN:edesk-whatsapp-verify-2026}
+        access-token: ${WHATSAPP_CLOUD_ACCESS_TOKEN:}
+        phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
+        app-secret: ${WHATSAPP_META_APP_SECRET:}
+        default-template-name: ${WHATSAPP_DEFAULT_TEMPLATE:support_ticket_update}
+        default-template-lang: ${WHATSAPP_DEFAULT_TEMPLATE_LANG:en_US}
   security:
     jwt:
       secret: ${JWT_SIGNING_SECRET:ai-support-hub-enterprise-zero-trust-signing-key-2026-secret-256bit}
@@ -36,6 +61,7 @@ platform:
     webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
   interservice:
     ai-http-base-url: ${AI_HTTP_BASE_URL:http://localhost:8082}
+    integration-http-base-url: ${INTEGRATION_HTTP_BASE_URL:http://localhost:8083}
     ai-grpc:
       fallback-host: ${AI_GRPC_HOST:localhost}
       fallback-port: ${AI_GRPC_PORT:9082}
@@ -45,6 +71,11 @@ platform:
     grpc-timeout-ms: 5000
   provisioning:
     self-healing-interval-ms: 15000
+  support-widget:
+    token-secret: ${SUPPORT_WIDGET_TOKEN_SECRET:U3VwcG9ydEh1YlNlY3JldEtleUZvckhNQUNTSEEyNTZUb2tlblNpZ25pbmdNdXN0QmVBdExlYXN0NjRCeXRlcw==}
+    bootstrap-ecommerce-tenant: ${BOOTSTRAP_ECOMMERCE_TENANT:true}
+    ecommerce-api-base-url: ${ECOMMERCE_API_BASE_URL:http://localhost:8090}
+    ecommerce-shared-secret: ${SUPPORT_HUB_SHARED_SECRET:edesk-internal-support-hub-ecommerce-secret-2026}
 
 eureka:
   instance:

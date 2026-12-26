@@ -102,7 +102,8 @@ public class PlatformLlmSettingsService {
             TenantContextHolder.setTenantSchema("public");
             repository.findById(PlatformLlmSettingsEntity.GLOBAL_ID).ifPresent(entity -> {
                 LlmProviderStrategy resolved = providerFactory.resolve(entity.getActiveProvider());
-                String model = (entity.getActiveModel() != null && !entity.getActiveModel().isBlank())
+                boolean sameProvider = resolved.providerKey().equalsIgnoreCase(entity.getActiveProvider());
+                String model = sameProvider && entity.getActiveModel() != null && !entity.getActiveModel().isBlank()
                         ? entity.getActiveModel().trim()
                         : resolved.defaultModel();
                 cachedSelection.set(new ActiveLlmSelection(

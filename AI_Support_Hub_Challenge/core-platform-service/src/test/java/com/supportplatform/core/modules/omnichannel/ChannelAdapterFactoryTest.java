@@ -4,6 +4,7 @@ import com.supportplatform.core.modules.omnichannel.dto.OmnichannelDtos.InboundC
 import com.supportplatform.core.modules.omnichannel.dto.OmnichannelDtos.OmnichannelReplyResponseDto;
 import com.supportplatform.core.modules.omnichannel.strategy.ChannelAdapterFactory;
 import com.supportplatform.core.modules.omnichannel.strategy.impl.EmailAdapterStrategy;
+import com.supportplatform.core.modules.omnichannel.strategy.impl.MobileSdkAdapterStrategy;
 import com.supportplatform.core.modules.omnichannel.strategy.impl.TelephoneCallAdapterStrategy;
 import com.supportplatform.core.modules.omnichannel.strategy.impl.WebTextChatAdapterStrategy;
 import com.supportplatform.core.modules.omnichannel.strategy.impl.WebVoiceChatAdapterStrategy;
@@ -17,13 +18,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ChannelAdapterFactoryTest {
 
     @Test
-    void shouldResolveAndNormalizeAllFiveOmnichannelAdapters() {
+    void shouldResolveAndNormalizeAllOmnichannelAdapters() {
         ChannelAdapterFactory factory = new ChannelAdapterFactory(List.of(
                 new WebTextChatAdapterStrategy(),
                 new WebVoiceChatAdapterStrategy(),
                 new TelephoneCallAdapterStrategy(),
                 new WhatsAppAdapterStrategy(),
-                new EmailAdapterStrategy()
+                new EmailAdapterStrategy(),
+                new MobileSdkAdapterStrategy()
         ));
 
         for (ChannelType type : ChannelType.values()) {

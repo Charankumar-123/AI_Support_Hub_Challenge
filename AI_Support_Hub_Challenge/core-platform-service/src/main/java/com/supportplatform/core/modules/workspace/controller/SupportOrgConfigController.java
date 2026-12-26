@@ -8,9 +8,11 @@ import com.supportplatform.core.global.security.AuthenticatedUserPrincipal;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.AuditLogSummaryDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.BusinessHoursDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.ChannelConfigDto;
+import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.ChannelTestResultDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.CreateSupportTeamRequestDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.DepartmentDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.OrgProfileDto;
+import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.RetentionPolicyDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.SlaPolicyDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.SupportTeamDto;
 import com.supportplatform.core.modules.workspace.dto.SupportOrgConfigDtos.UpdateChannelConfigRequestDto;
@@ -34,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/workspace")
@@ -139,6 +142,42 @@ public class SupportOrgConfigController {
                 configService.updateChannelConfig(principal, channelType, req))));
     }
 
+    @PostMapping("/channels/{channelType}/test")
+    @PreAuthorize("hasAuthority('FUNC_ORG_SETTINGS_MANAGE')")
+    public ResponseEntity<APIResponse<ChannelTestResultDto>> testChannel(
+            @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+            @PathVariable String channelType) {
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Channel connectivity checked.", HttpStatus.OK,
+                configService.testChannelConfig(principal, channelType))));
+    }
+
+    @PostMapping("/channels/{channelType}/rotate-secret")
+    @PreAuthorize("hasAuthority('FUNC_ORG_SETTINGS_MANAGE')")
+    public ResponseEntity<APIResponse<ChannelConfigDto>> rotateChannelSecret(
+            @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+            @PathVariable String channelType,
+            @RequestBody Map<String, String> body) {
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Channel credentials rotated.", HttpStatus.OK,
+                configService.rotateChannelSecret(principal, channelType, body.get("apiCredential")))));
+    }
+
+    @GetMapping("/config/retention-policy")
+    @PreAuthorize("hasAuthority('FUNC_ORG_OVERVIEW_VIEW') or hasAuthority('FUNC_AUDIT_LOG_VIEW')")
+    public ResponseEntity<APIResponse<RetentionPolicyDto>> getRetentionPolicy(
+            @AuthenticationPrincipal AuthenticatedUserPrincipal principal) {
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Data retention policy loaded.", HttpStatus.OK,
+                configService.getRetentionPolicy(principal))));
+    }
+
+    @PutMapping("/config/retention-policy")
+    @PreAuthorize("hasAuthority('FUNC_ORG_SETTINGS_MANAGE')")
+    public ResponseEntity<APIResponse<RetentionPolicyDto>> updateRetentionPolicy(
+            @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+            @Valid @RequestBody RetentionPolicyDto req) {
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Data retention policy updated.", HttpStatus.OK,
+                configService.updateRetentionPolicy(principal, req))));
+    }
+
     @GetMapping("/audit-logs")
     @PreAuthorize("hasAuthority('FUNC_AUDIT_LOG_VIEW')")
     public ResponseEntity<APIResponse<PagedResponse<AuditLogSummaryDto>>> listAuditLogs(
@@ -147,5 +186,13 @@ public class SupportOrgConfigController {
             @RequestParam(defaultValue = "25") int size) {
         return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Tenant audit logs loaded.", HttpStatus.OK,
                 configService.listAuditLogs(principal, page, size))));
+    }
+
+    @GetMapping("/audit-logs/export")
+    @PreAuthorize("hasAuthority('FUNC_AUDIT_LOG_VIEW')")
+    public ResponseEntity<APIResponse<List<AuditLogSummaryDto>>> exportAuditLogs(
+            @AuthenticationPrincipal AuthenticatedUserPrincipal principal) {
+        return ResponseEntity.ok(Response.ok(new ApiSuccess<>("Tenant audit log export generated.", HttpStatus.OK,
+                configService.exportRecentAuditLogs(principal))));
     }
 }

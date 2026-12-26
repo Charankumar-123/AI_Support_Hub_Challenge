@@ -6,6 +6,7 @@ import com.supportplatform.core.modules.billing.entity.CreditWalletEntity;
 import com.supportplatform.core.modules.billing.entity.SubscriptionEntity;
 import com.supportplatform.core.modules.billing.repository.CreditWalletRepository;
 import com.supportplatform.core.modules.billing.repository.SubscriptionRepository;
+import com.supportplatform.core.modules.iam.repository.RefreshTokenRepository;
 import com.supportplatform.core.modules.platformiam.repository.PlatformUserRepository;
 import com.supportplatform.core.modules.platformops.dto.response.PlatformOpsDtos.OnboardingRegistrationSummaryDto;
 import com.supportplatform.core.modules.platformops.dto.response.PlatformOpsDtos.PlatformOverviewDto;
@@ -53,6 +54,9 @@ public class PlatformOpsService {
     private final PlatformUserRepository platformUserRepository;
     private final TenantProvisioningSagaOrchestrator sagaOrchestrator;
     private final ObjectProvider<DiscoveryClient> discoveryClientProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RefreshTokenRepository refreshTokenRepository;
 
     private static final List<String> EXPECTED_CORE_SERVICES = List.of(
             "api-gateway-service",
@@ -202,13 +206,24 @@ public class PlatformOpsService {
     @Transactional
     public TenantSummaryDto updateTenantStatus(UUID organizationId, String newStatus) {
         String normalized = newStatus != null ? newStatus.trim().toUpperCase() : "";
-        if (!"ACTIVE".equals(normalized) && !"SUSPENDED".equals(normalized)) {
-            throw new ApiException("Tenant status must be ACTIVE or SUSPENDED.", HttpStatus.BAD_REQUEST);
+        if (!"ACTIVE".equals(normalized) && !"SUSPENDED".equals(normalized) && !"DEACTIVATED".equals(normalized)) {
+            throw new ApiException("Tenant status must be ACTIVE, SUSPENDED, or DEACTIVATED.", HttpStatus.BAD_REQUEST);
         }
 
         OrganizationEntity org = organizationRepository.findById(organizationId)
                 .orElseThrow(() -> new ApiException("Organization not found.", HttpStatus.NOT_FOUND));
         org.setStatus(normalized);
+        if ("ACTIVE".equals(normalized)) {
+            org.setSuspendedReason(null);
+            org.setDeactivatedAt(null);
+        } else {
+            if ("DEACTIVATED".equals(normalized)) {
+                org.setDeactivatedAt(Instant.now());
+            }
+            if (refreshTokenRepository != null) {
+                refreshTokenRepository.revokeAllForOrganization(org.getId(), Instant.now());
+            }
+        }
         organizationRepository.save(org);
 
         SubscriptionEntity sub = subscriptionRepository.findByOrganizationId(org.getId()).orElse(null);

@@ -78,7 +78,15 @@ public class TenantFlywayMigrationRunner implements ApplicationRunner {
 
             PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
             Resource[] resources = resolver.getResources(locationPattern);
-            Arrays.sort(resources, Comparator.comparing(r -> r.getFilename() != null ? r.getFilename() : ""));
+            Arrays.sort(resources, Comparator.comparingInt((Resource r) -> {
+                String fn = r.getFilename();
+                if (fn == null || !fn.startsWith("V") || !fn.contains("__")) return Integer.MAX_VALUE;
+                try {
+                    return Integer.parseInt(fn.substring(1, fn.indexOf("__")));
+                } catch (NumberFormatException e) {
+                    return Integer.MAX_VALUE;
+                }
+            }).thenComparing(r -> r.getFilename() != null ? r.getFilename() : ""));
 
             int appliedCount = 0;
             for (Resource resource : resources) {

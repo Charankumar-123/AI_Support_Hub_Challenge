@@ -27,6 +27,7 @@ class TenantIntegrationProvisioningGrpcServiceTest {
     @Test
     void shouldProvisionTenantIntegrationSchemaSeedSdkBindingAndRollbackCleanly() {
         String tenantSchema = "tenant_test_int_hub";
+        jdbcTemplate.execute("DROP SCHEMA IF EXISTS \"" + tenantSchema + "\" CASCADE");
         AtomicReference<ProvisionTenantSchemaResponse> provisionResult = new AtomicReference<>();
 
         integrationProvisioningService.provisionTenantSchema(
@@ -45,11 +46,11 @@ class TenantIntegrationProvisioningGrpcServiceTest {
 
         assertThat(provisionResult.get()).isNotNull();
         assertThat(provisionResult.get().isSuccess()).isTrue();
-        assertThat(provisionResult.get().getSeededRecords()).isEqualTo(2);
+        assertThat(provisionResult.get().getSeededRecords()).isEqualTo(17);
 
         Integer intCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(1) FROM \"" + tenantSchema + "\".integrations", Integer.class);
-        assertThat(intCount).isEqualTo(1);
+        assertThat(intCount).isEqualTo(2);
 
         // Verify Compensating Rollback Drops the Tenant Schema
         AtomicReference<RollbackTenantSchemaResponse> rollbackResult = new AtomicReference<>();
